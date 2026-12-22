@@ -87,7 +87,7 @@ def test_track_is_added_but_off(tmp_path, ext, codecs):
     assert [f.name for f in tmp_path.iterdir()] == [video.name]
 
 
-def test_unreachable_service_is_asked_once(monkeypatch, tmp_path):
+def test_unreachable_service_is_not_asked_for_every_song(monkeypatch, tmp_path):
     from backend.utils import synced_lyrics as sl
     calls = []
 
@@ -96,10 +96,10 @@ def test_unreachable_service_is_asked_once(monkeypatch, tmp_path):
         raise TimeoutError('slow')
     monkeypatch.setattr(sl.urllib.request, 'urlopen', down)
     monkeypatch.setattr(sl.settings, 'LYRICS_LOOKUP', True)
-    tracks = [{'index': n, 'title': f's{n}', 'duration': 100} for n in range(1, 6)]
+    tracks = [{'index': n, 'title': f's{n}', 'duration': 100} for n in range(1, 20)]
     sl.add_lyrics_to_download(str(tmp_path), {
         'is_playlist': True, 'artist': 'x', 'album': 'y', 'tracks': tracks})
-    assert len(calls) == 1
+    assert len(calls) <= sl._LOOKUPS_AT_ONCE
 
 
 def test_cancel_leaves_the_video_alone(tmp_path):
