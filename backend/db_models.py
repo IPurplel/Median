@@ -195,6 +195,11 @@ def init_db():
     if 'request' not in cols:
         db.execute("ALTER TABLE downloads ADD COLUMN request TEXT")
 
+    # Migration: which YouTube upload each Spotify song came from, and what else
+    # the search found (JSON), so another version can be picked
+    if 'matches' not in cols:
+        db.execute("ALTER TABLE downloads ADD COLUMN matches TEXT")
+
     # Migration: drop legacy watched_urls table
     db.execute("DROP TABLE IF EXISTS watched_urls")
 
@@ -202,6 +207,10 @@ def init_db():
     # media file itself, never stored in the DB)
     if 'chapter_data' in cols:
         db.execute("ALTER TABLE downloads DROP COLUMN chapter_data")
+
+    interrupted = [r['id'] for r in db.execute(
+        "SELECT id FROM downloads WHERE status IN ('downloading', 'queued') "
+        "ORDER BY created_at")]
 
     # Mark any downloads stuck in 'downloading' or 'queued' from a previous run as errored
     db.execute("""
@@ -211,6 +220,7 @@ def init_db():
 
     db.commit()
     db.close()
+    return interrupted
 
 
 def row_to_dict(row):

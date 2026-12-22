@@ -1286,6 +1286,7 @@ body {
 }
 
 .dl-actions {
+  flex-wrap: wrap;
   margin-top: 10px;
   display: flex;
   gap: 8px;
@@ -1775,6 +1776,60 @@ body {
 ::-webkit-scrollbar-thumb:hover { background: var(--border-2); }
 
 /* ── RESPONSIVE ──────────────────────────────────────────────────────────── */
+/* ── PLAYER ──────────────────────────────────────────────────────────────── */
+.player {
+  position: fixed;
+  inset: auto 0 0 0;
+  z-index: 200;
+  background: var(--bg-2);
+  border-top: 1px solid var(--border-2);
+  box-shadow: var(--shadow-lg);
+}
+.player.hidden { display: none; }
+.player-inner { max-width: 900px; margin: 0 auto; padding: 10px 16px 12px; }
+.player-head { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; }
+.player-head .dl-btn { flex: none; }
+.player-head .dl-btn:disabled { opacity: 0.35; cursor: default; }
+.player-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  font-size: 13px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.player-count { flex: none; color: var(--text-2); font-size: 12px; }
+.player-error { margin-bottom: 8px; color: var(--red); font-size: 12px; }
+.player video { display: block; width: 100%; height: 44px; border-radius: var(--radius-sm); }
+.player.has-picture video { height: min(46vh, 420px); background: #000; }
+/* The page's last rows stay reachable, and messages stay visible. */
+.has-player .app-main { padding-bottom: 180px; }
+.has-player:has(.has-picture) .app-main { padding-bottom: calc(46vh + 120px); }
+.has-player .toast-container { bottom: auto; top: 76px; }
+
+/* ── OTHER VERSIONS ──────────────────────────────────────────────────────── */
+.track-dl-list.versions { max-height: 340px; gap: 12px; }
+.version-row { display: grid; gap: 5px; }
+.version-name { color: var(--text); font-size: 12px; }
+.version-length { margin-left: 4px; color: var(--text-2); }
+.version-flag { margin-left: 6px; color: var(--yellow); }
+.version-pick { display: flex; align-items: center; gap: 8px; }
+.version-pick select, .version-link {
+  flex: 1;
+  width: 100%;
+  min-width: 0;
+  padding: 6px 8px;
+  border: 1px solid var(--border-2);
+  border-radius: var(--radius-xs);
+  background: var(--bg-3);
+  color: var(--text);
+  font: inherit;
+}
+.version-link.hidden { display: none; }
+.version-go { justify-self: start; align-self: flex-start; }
+.version-go:disabled { opacity: 0.45; cursor: default; }
+.dl-btn.attention { border-color: var(--yellow); color: var(--yellow); }
+
 @media (max-width: 680px) {
   .header-inner { padding: 0 16px; gap: 12px; }
   .platform-name { display: none; }

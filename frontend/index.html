@@ -230,6 +230,18 @@
             </label>
           </div>
 
+          <!-- SKIP ADS (YouTube and Spotify) -->
+          <div class="concat-option hidden" id="skip-option">
+            <label class="toggle-label">
+              <input type="checkbox" id="skip-toggle" class="toggle-input">
+              <span class="toggle-track"></span>
+              <span class="toggle-text">
+                <strong>Cut out ads and talking</strong>
+                <span>— removes sponsor messages, and the parts of a music video that aren’t the song</span>
+              </span>
+            </label>
+          </div>
+
           <!-- FULL DISCOGRAPHY (albums / playlists) -->
           <div class="concat-option hidden" id="discography-option">
             <label class="toggle-label">
@@ -495,6 +507,7 @@
             <p>Spotify's own audio is copy-protected and <strong>cannot be downloaded</strong> — not by Median, not by anything else. What Median does instead is read the <em>tracklist</em> from your Spotify link (song titles, artists, album, cover art, exact durations), then find each of those recordings on YouTube and download them from there. <strong>Spotify says what the music is; YouTube provides the audio.</strong></p>
             <p>What you get is properly tagged: titles, artists, album, track numbers and the real square Spotify cover, instead of the "Artist - Song (Official Video)" mess a YouTube download normally leaves behind. Paste a track, an album, or a playlist. No Spotify account or API key is needed, and nothing has to be paid for.</p>
             <p>The catch is that matching is a best guess. Median picks the closest result by duration, title and channel — the song's exact length is the strongest clue, so an album version won't be swapped for the radio edit. When it isn't confident, or when a song can't be found on YouTube at all, it says so in a note under the download rather than quietly giving you the wrong take. It's worth a listen to anything flagged. Audio quality is whatever YouTube has, which is generally fine but isn't Spotify's stream.</p>
+            <p><em>Wrong version?</em> on the finished download shows which YouTube video each song came from. Pick another one or paste a link, and only that song is downloaded again. If songs were skipped, <em>Get the missing songs</em> fetches just those.</p>
           </div>
         </div>
         <div class="help-step">
@@ -502,6 +515,7 @@
           <div class="step-content">
             <strong>Choose your format</strong>
             <p>Pick <em>Audio Only</em> (MP3 / FLAC / AAC), <em>Video Only</em> (MP4 / MKV / WebM), or <em>Cover + Audio</em> for a video made from the artwork of a SoundCloud, Bandcamp or Spotify track. Real videos download at 1080p unless you pick another resolution. In Cover + Audio you can upload your own cover, choose its ratio and output format, and fill the empty space with the blurred cover or a color from it. The cover is never enlarged past its real size.</p>
+            <p>YouTube videos keep their chapters, and their Arabic and English subtitles when the uploader added them. <em>Cut out ads and talking</em> uses <a href="https://sponsor.ajay.app" target="_blank" rel="noopener">SponsorBlock</a>, a list kept by viewers, so it only works on videos someone has marked.</p>
             <p>The preview shows the file you will get, and Median remembers your choices for next time. When timed lyrics exist for a song (looked up on <a href="https://lrclib.net" target="_blank" rel="noopener">LRCLIB</a>), its cover video gets a lyrics track you can switch on from the subtitles menu of your player.</p>
             <p>The bitrate list has an <strong>Original (no re-encode)</strong> option. Every one of these sites streams already-compressed audio, so converting it again can only lose a little and make the file bigger — picking a number higher than the source gains you nothing. <em>Original</em> copies the audio across untouched and saves it in whatever format it already was, usually <code>.mp3</code> from Bandcamp or <code>.opus</code> from YouTube. On YouTube that's typically a 4&nbsp;MB file instead of a 10&nbsp;MB one, at better quality. Tags and cover art are still written. Use a fixed bitrate when you specifically need everything to be MP3 — for the merged albums you upload, say.</p>
           </div>
@@ -554,6 +568,7 @@
           <div class="step-content">
             <strong>History, queue &amp; themes</strong>
             <p><em>Follow this artist</em> on a Bandcamp preview adds the band to <em>Followed artists</em>. Median looks for new albums every few hours and tells you. Turn on <em>Download new albums</em> for a band and they are also downloaded by themselves, with the choices the form has at that moment, and kept until you delete them.</p>
+            <p>▶ plays a finished download on this page, and an album plays song after song. If the server restarts in the middle of a download, it carries on by itself when it is back.</p>
             <p>If a download fails, <em>Retry</em> runs it again with the same options. The bell button tells you when a download finishes, even from another tab. The <em>History</em> panel lists past downloads — a ⬇ button appears next to a song's name while its file is still on the server, so you can grab it again. The sun/moon button switches dark/light mode, and the palette button next to it cycles through six extra color themes — one click per theme, wrapping back to the original at the end.</p>
           </div>
         </div>
@@ -561,6 +576,21 @@
       </div>
     </div>
   </div>
+
+  <!-- ── PLAYER ── -->
+  <section class="player hidden" id="player" aria-label="Player">
+    <div class="player-inner">
+      <div class="player-head">
+        <button type="button" class="dl-btn" id="player-prev" title="Previous song" aria-label="Previous song">⏮</button>
+        <button type="button" class="dl-btn" id="player-next" title="Next song" aria-label="Next song">⏭</button>
+        <span class="player-title" id="player-title"></span>
+        <span class="player-count" id="player-count"></span>
+        <button type="button" class="dl-btn" id="player-close" aria-label="Close the player">✕</button>
+      </div>
+      <p class="player-error hidden" id="player-error" role="alert"></p>
+      <video id="player-media" controls playsinline preload="metadata"></video>
+    </div>
+  </section>
 
   <!-- ── TOAST ── -->
   <div class="toast-container" id="toasts"></div>
@@ -573,5 +603,7 @@
   <script src="/components/edit.js"></script>
   <script src="/components/follows.js"></script>
   <script src="/components/status.js"></script>
+  <script src="/components/player.js"></script>
+  <script src="/components/versions.js"></script>
 </body>
 </html>

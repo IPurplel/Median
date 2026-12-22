@@ -77,7 +77,7 @@ const PREFS_KEY = 'median_choices';
 const prefs = {
   type: 'audio', audio: 'mp3', video: 'mp4', bitrate: '320',
   ratio: '1:1', resolution: 'original', quality: '1080',
-  background: 'blur', blur: 50, notify: false,
+  background: 'blur', blur: 50, notify: false, skip: false,
 };
 (function loadPrefs() {
   let saved = {};
@@ -88,6 +88,7 @@ const prefs = {
     ratio: ['1:1', '16:9', '9:16', '4:3', 'original'],
     resolution: ['low', 'medium', 'high', 'original'],
     quality: RESOLUTIONS, background: ['blur', 'color'], notify: [true, false],
+    skip: [true, false],
     blur: Array.from({ length: 20 }, (_, i) => (i + 1) * 5),
   };
   for (const key of Object.keys(prefs)) {
@@ -318,6 +319,8 @@ function renderMeta(meta) {
   $('#meta-platform-badge').textContent = (meta.platform || '').charAt(0).toUpperCase() + (meta.platform || '').slice(1);
 
   let sub = '';
+  $('#skip-option').classList.toggle('hidden', !canSkip(meta.platform));
+  $('#skip-toggle').checked = !!prefs.skip;
   if (meta.is_playlist) {
     sub = `${meta.track_count || 0} tracks`;
     let totalDurStr = meta.total_duration_display;
@@ -716,6 +719,11 @@ $('#discography-selectall')?.addEventListener('click', () => {
   updateDiscoStatus();
 });
 
+// ── SKIPPING ADS (sound that comes from YouTube) ──────────────────────────────
+const canSkip = (platform) => platform === 'youtube' || platform === 'spotify';
+const skipFor = (meta) => !!prefs.skip && canSkip(meta?.platform);
+$('#skip-toggle').addEventListener('change', (e) => remember({ skip: e.target.checked }));
+
 // ── DESCRIPTION FILE OPTION ───────────────────────────────────────────────────
 // Applies to every download type; the last choice is remembered.
 const _descToggle = $('#description-toggle');
@@ -958,6 +966,7 @@ async function startDownload() {
       cover_id: currentDownloadType === 'cover_audio' ? customCoverId : null,
       include_description: $('#description-toggle')?.checked || false,
       edits: currentEdits,
+      skip_segments: skipFor(currentMeta),
     };
 
     if (body.cover_id) submittedCoverIds.add(body.cover_id);
@@ -1332,9 +1341,12 @@ function buildDlItem(id, title, artist, status, progress, speed, eta, message, t
     ${status === 'completed' ? `
       <div class="dl-actions">
         <button class="dl-btn" onclick="downloadFile('${id}')">⬇ Download File</button>
+        <button class="dl-btn" data-play="${id}" data-name="${escHtml(title || '')}">▶ Play</button>
         ${showTracks ? `<button class="dl-btn" onclick="toggleTracks('${id}')">↓ Tracks (${total_tracks})</button>` : ''}
         ${showChapters ? `<button class="dl-btn" onclick="toggleChapters('${id}')">≡ Chapters</button>` : ''}
         <button class="dl-btn" onclick="keepFile('${id}', true)">Keep</button>
+        ${details.media_info?.missing ? `<button class="dl-btn redo" onclick="redoDl('${id}')">↻ Get the ${details.media_info.missing} missing song${details.media_info.missing === 1 ? '' : 's'}</button>` : ''}
+        ${details.matched ? `<button class="dl-btn${details.unsure ? ' attention' : ''}" onclick="toggleVersions('${id}')">Wrong version?</button>` : ''}
       </div>` : status === 'downloading' || status === 'queued' ? `
       <div class="dl-actions">
         <button class="dl-btn danger" onclick="dismissDl('${id}','${status}')">✕ Cancel</button>
@@ -1344,6 +1356,7 @@ function buildDlItem(id, title, artist, status, progress, speed, eta, message, t
       </div>` : ''}
     ${tracksSection}
     ${chaptersSection}
+    ${status === 'completed' && details.matched ? `<div id="versions-${id}" class="track-dl-list versions hidden"></div>` : ''}
   `;
 }
 
@@ -1430,6 +1443,11 @@ async function retryDl(id) {
 }
 window.retryDl = retryDl;
 
+document.addEventListener('click', (e) => {
+  const btn = e.target.closest('[data-play]');
+  if (btn) playDownload(btn.dataset.play, btn.dataset.name, Number(btn.dataset.at || 0));
+});
+
 async function toggleTracks(id) {
   const container = $(`#tracks-${id}`);
   if (!container) return;
@@ -1451,6 +1469,7 @@ async function toggleTracks(id) {
         <div class="track-dl-item">
           <span class="track-dl-num">${t.index}</span>
           <span class="track-dl-name">${escHtml(t.stem)}</span>
+          <button class="track-dl-btn" data-play="${id}" data-at="${t.index - 1}" title="Play">▶</button>
           <a href="/api/download/${id}/track/${encodeURIComponent(t.name)}"
              download="${escHtml(t.name)}" class="track-dl-btn">↓</a>
         </div>
@@ -1611,7 +1630,7 @@ function renderHistoryTable(data) {
             <td title="${escHtml(row.title || '')}">
               <div class="h-title-cell">
                 <span class="h-title-text">${escHtml(row.title || '—')}</span>
-                ${row.available ? `<button class="h-dl-btn" onclick="downloadFile('${row.download_id}')" title="Download file">⬇</button>` : ''}
+                ${row.available ? `<button class="h-dl-btn" data-play="${row.download_id}" data-name="${escHtml(row.title || '')}" title="Play">▶</button><button class="h-dl-btn" onclick="downloadFile('${row.download_id}')" title="Download file">⬇</button>` : ''}
               </div>
             </td>
             <td>${escHtml(row.artist || '—')}</td>

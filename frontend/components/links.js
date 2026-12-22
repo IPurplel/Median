@@ -201,6 +201,7 @@
         cover_settings: choice.type === 'cover_audio'
           ? { ...currentCoverSettings, output_format: choice.format } : null,
         include_description: $('#description-toggle')?.checked || false,
+        skip_segments: skipFor(row.meta),
       });
       row.downloadId = result.download_id;
       byDownload.set(result.download_id, row);

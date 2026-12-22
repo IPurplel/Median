@@ -20,7 +20,7 @@ from backend.utils.edits import apply_edits, apply_edits_to_files
 UPDATABLE_COLUMNS = frozenset({
     'status', 'progress', 'speed', 'eta', 'file_path',
     'file_size', 'error_message', 'warnings', 'lyrics', 'media_info',
-    'youtube_url', 'request',
+    'youtube_url', 'request', 'matches',
 })
 
 # Failures a second attempt can never fix — retrying them just re-downloads
@@ -128,6 +128,8 @@ def update_download_status(
     lyrics: list = None,
     media_info: dict = None,
     youtube_url: str = '',
+    matches: list = None,
+    keep_request: bool = False,
 ):
     updates = {}
     updates['status'] = status
@@ -153,7 +155,9 @@ def update_download_status(
         updates['media_info'] = json.dumps(media_info)
     if status == 'completed':
         updates["completed_at"] = "datetime('now')"
-    if status in ('completed', 'cancelled', 'cleaned'):
+    if matches:
+        updates['matches'] = json.dumps(matches)
+    if status in ('completed', 'cancelled', 'cleaned') and not keep_request:
         updates['request'] = None   # nothing left to retry
     if status in ('completed', 'error', 'cancelled', 'cleaned'):
         # Nothing is still being estimated once the job has stopped — leaving
@@ -266,7 +270,8 @@ async def _resolve_pending_metadata(download_id: str, url: str, placeholder: dic
     return fresh
 
 
-async def _resolve_spotify_matches(metadata: dict, url: str, progress_callback):
+async def _resolve_spotify_matches(metadata: dict, url: str, progress_callback,
+                                   sources: Optional[dict] = None):
     """Point each track at the YouTube upload that actually carries its audio.
 
     Spotify metadata says what the music is but not where to get it, so every
@@ -276,8 +281,18 @@ async def _resolve_spotify_matches(metadata: dict, url: str, progress_callback):
 
     Returns (metadata, download_url). Tracks that can't be found anywhere are
     dropped with a visible note rather than failing the whole album.
+
+    `sources` holds what an earlier run found or someone picked by hand, as
+    {place: match}; those songs are not searched for again.
     """
-    from backend.utils.yt_match import match_all, match_track, CandidateProbeError
+    from backend.utils.yt_match import match_all, match_track, CandidateProbeError, Match
+
+    known = {
+        int(n): Match(m['url'], 1.0 if m.get('sure') else 0.0, m.get('found') or '',
+                      m.get('channel') or '', m.get('found_duration') or 0,
+                      options=m.get('options'))
+        for n, m in (sources or {}).items() if m.get('url')
+    }
 
     async def warn(message: str):
         if progress_callback:
@@ -286,7 +301,7 @@ async def _resolve_spotify_matches(metadata: dict, url: str, progress_callback):
     if not metadata.get('is_playlist'):
         title = metadata.get('title', '')
         try:
-            match = await match_track(
+            match = known.get(1) or await match_track(
                 title, metadata.get('artist', ''), int(metadata.get('duration') or 0)
             )
         except CandidateProbeError as e:
@@ -311,6 +326,7 @@ async def _resolve_spotify_matches(metadata: dict, url: str, progress_callback):
         app_logger.info(f"Matched {title!r} -> {match.url} ({match.confidence:.2f})")
         metadata = dict(metadata)
         metadata['url_alternatives'] = match.alternatives
+        metadata['matches'] = [_match_record(1, metadata, match)]
         return metadata, match.url
 
     tracks = metadata.get('tracks') or []
@@ -327,7 +343,11 @@ async def _resolve_spotify_matches(metadata: dict, url: str, progress_callback):
             )
 
     probe_failures = []
-    matches = await match_all(tracks, on_progress=on_progress, failures=probe_failures)
+    numbers = [int(t.get('index') or n) for n, t in enumerate(tracks, 1)]
+    unknown = [t for n, t in zip(numbers, tracks) if n not in known]
+    searched = iter(await match_all(unknown, on_progress=on_progress,
+                                    failures=probe_failures) if unknown else [])
+    matches = [known[n] if n in known else next(searched) for n in numbers]
     probe_failed = {id(t) for t, _ in probe_failures}
 
     resolved, missing, shaky = [], [], []
@@ -385,6 +405,8 @@ async def _resolve_spotify_matches(metadata: dict, url: str, progress_callback):
         )
 
     metadata = dict(metadata)
+    metadata['matches'] = [
+        _match_record(n, t, m) for n, t, m in zip(numbers, tracks, matches)]
     metadata['tracks'] = resolved
     metadata['track_count'] = len(resolved)
     metadata['total_duration'] = sum((t.get('duration') or 0) for t in resolved)
@@ -396,6 +418,33 @@ async def _resolve_spotify_matches(metadata: dict, url: str, progress_callback):
         f"({len(shaky)} low confidence, {len(missing)} missing)"
     )
     return metadata, url
+
+
+def _match_record(number: int, track: dict, match) -> dict:
+    """One song and the upload used for it, for the "Versions" list."""
+    return {
+        'index': number,
+        'title': track.get('title') or '', 'artist': track.get('artist') or '',
+        'duration': int(track.get('duration') or 0),
+        'url': match.url if match else '',
+        'found': match.title if match else '',
+        'channel': match.channel if match else '',
+        'found_duration': match.duration if match else 0,
+        'sure': bool(match and match.is_confident),
+        'options': match.options if match else [],
+    }
+
+
+def _remember_in_request(download_id: str, key: str, value):
+    """Add one thing to the stored job, for a run that has to pick it up."""
+    db = get_db()
+    try:
+        db.execute("UPDATE downloads SET request = json_set(request, ?, ?) "
+                   "WHERE id = ? AND request IS NOT NULL",
+                   (f'$.{key}', value, download_id))
+        db.commit()
+    finally:
+        db.close()
 
 
 async def _run_download(download_id: str, download_params: dict):
@@ -412,6 +461,7 @@ async def _run_download(download_id: str, download_params: dict):
     crossfade_duration = download_params.get('crossfade_duration')
     selected_indices = download_params.get('selected_indices')
     edits = download_params.get('edits')
+    skip_segments = bool(download_params.get('skip_segments'))
 
     shown = apply_edits(metadata, edits)
     download_states[download_id] = {
@@ -484,13 +534,15 @@ async def _run_download(download_id: str, download_params: dict):
                 'message': '',
             })
 
+        wanted_songs = len(metadata.get('tracks') or [])
+
         # Spotify links carry no downloadable audio — resolve each track to
         # the YouTube upload that does before anything is fetched.
         download_url = url
         if metadata.get('needs_yt_match'):
             download_states[download_id]['message'] = 'Finding tracks on YouTube...'
             metadata, download_url = await _resolve_spotify_matches(
-                metadata, url, progress_callback
+                metadata, url, progress_callback, download_params.get('sources')
             )
             download_params['metadata'] = metadata
             download_states[download_id].update({
@@ -515,6 +567,12 @@ async def _run_download(download_id: str, download_params: dict):
                     download_id=download_id,
                     selected_indices=selected_indices,
                     quality=quality,
+                    skip_segments=skip_segments,
+                    reuse_from=download_params.get('reuse_from') or '',
+                    partial_folder=download_params.get('partial_folder') or '',
+                    redo=download_params.get('redo'),
+                    on_folder=lambda folder: _remember_in_request(
+                        download_id, 'partial_folder', folder),
                 )
             return await download_single(
                 download_url, download_type, fmt, bitrate, metadata,
@@ -523,6 +581,7 @@ async def _run_download(download_id: str, download_params: dict):
                 cover_id=cover_id,
                 download_id=download_id,
                 quality=quality,
+                skip_segments=skip_segments,
             )
 
         async def _verify(result):
@@ -624,6 +683,11 @@ async def _run_download(download_id: str, download_params: dict):
             except Exception as e:
                 app_logger.warning(f"Lyrics tag embed failed (non-fatal): {e}")
 
+        # Songs that didn't make it can be fetched later without the rest.
+        if is_playlist and result.get('track_count') and wanted_songs > result['track_count']:
+            media_info = {**media_info, 'missing': wanted_songs - result['track_count']}
+        matches = metadata.get('matches')
+
         update_download_status(
             download_id, 'completed',
             progress=100,
@@ -633,6 +697,8 @@ async def _run_download(download_id: str, download_params: dict):
             lyrics=lyrics,
             media_info=media_info,
             youtube_url=youtube_url,
+            matches=matches,
+            keep_request=bool(matches or media_info.get('missing')),
         )
 
         # What was delivered, not what was asked for: "Original" audio keeps
@@ -642,6 +708,7 @@ async def _run_download(download_id: str, download_params: dict):
 
         download_states[download_id].update({
             'media_info': media_info, 'file_size': result.get('file_size', 0),
+            **_match_summary(matches),
         })
         download_states[download_id]['status'] = 'completed'
         download_states[download_id]['progress'] = 100
@@ -649,6 +716,8 @@ async def _run_download(download_id: str, download_params: dict):
         app_logger.info(f"Download complete: {download_id[:8]} - {metadata.get('title')}")
 
     except asyncio.CancelledError:
+        if _stopping:
+            return   # the row stays as it is, and the next start picks it up
         update_download_status(download_id, 'cancelled')
         download_states[download_id]['status'] = 'cancelled'
         app_logger.info(f"Download cancelled: {download_id[:8]}")
@@ -659,6 +728,8 @@ async def _run_download(download_id: str, download_params: dict):
         remove_temp_entries(entries, download_id)
         _schedule_late_cleanup(download_id, late_cleanup_entries(entries))
     except Exception as e:
+        if _stopping:
+            return
         error_msg = explain_ydl_error(str(e))
         cleanup_partials(download_id)
         update_download_status(download_id, 'error', error_message=error_msg)
@@ -670,6 +741,8 @@ async def _run_download(download_id: str, download_params: dict):
         _clear_cancel(download_id)
         if download_id in active_downloads:
             del active_downloads[download_id]
+        if _stopping:
+            return
         t = asyncio.create_task(_deferred_state_cleanup(download_id))
         _cleanup_tasks.add(t)
         t.add_done_callback(_cleanup_tasks.discard)
@@ -684,6 +757,8 @@ async def process_download(download_id: str, download_params: dict):
     try:
         await semaphore.acquire()
     except asyncio.CancelledError:
+        if _stopping:
+            raise
         update_download_status(download_id, 'cancelled')
         _clear_cancel(download_id)
         active_downloads.pop(download_id, None)
@@ -781,6 +856,106 @@ async def enqueue_download(download_params: dict) -> str:
     return download_id
 
 
+_stopping = False
+
+# A job that was running each time the server went down may be what takes it
+# down, so it is not started forever.
+MAX_RESTARTS = 3
+
+
+async def stop_downloads():
+    """The server is shutting down: stop the transfers, keep the jobs."""
+    global _stopping
+    _stopping = bool(active_downloads)
+    for download_id in list(active_downloads):
+        request_cancel(download_id)
+
+
+def resume_downloads(ids: list) -> int:
+    """Start again what a restart cut off, under the same ids."""
+    global _stopping
+    _stopping = False
+    resumed = 0
+    for download_id in ids:
+        db = get_db()
+        try:
+            row = db.execute("SELECT request FROM downloads WHERE id = ?",
+                             (download_id,)).fetchone()
+            params = json.loads(row['request']) if row and row['request'] else None
+            if not params or params.get('restarts', 0) >= MAX_RESTARTS:
+                continue
+            params['restarts'] = params.get('restarts', 0) + 1
+            db.execute(
+                "UPDATE downloads SET status = 'queued', progress = 0, "
+                "error_message = NULL, request = ? WHERE id = ?",
+                (json.dumps(params), download_id))
+            db.commit()
+        except (ValueError, TypeError) as e:
+            app_logger.warning(f"Could not resume {download_id[:8]}: {e}")
+            continue
+        finally:
+            db.close()
+        active_downloads[download_id] = asyncio.create_task(
+            process_download(download_id, params))
+        resumed += 1
+    if resumed:
+        app_logger.info(f"Resumed {resumed} download(s) after a restart")
+    return resumed
+
+
+def get_matches(download_id: str) -> list:
+    db = get_db()
+    try:
+        row = db.execute("SELECT matches FROM downloads WHERE id = ?",
+                         (download_id,)).fetchone()
+        return json.loads(row['matches']) if row and row['matches'] else []
+    finally:
+        db.close()
+
+
+def _match_summary(matches) -> dict:
+    """What a card needs to offer other versions."""
+    matches = matches or []
+    return {'matched': len(matches), 'unsure': sum(1 for m in matches if not m['sure'])}
+
+
+async def redo_download(download_id: str, picks: Optional[dict] = None) -> Optional[dict]:
+    """Run a finished job again for what it lacks. None when it can't be.
+
+    Songs that are already right are copied, not downloaded. `picks` maps a
+    song's place to the YouTube link to use for it instead.
+    """
+    db = get_db()
+    try:
+        row = db.execute(
+            "SELECT request, title, artist, file_path, matches FROM downloads "
+            "WHERE id = ? AND status = 'completed' AND request IS NOT NULL",
+            (download_id,)).fetchone()
+    finally:
+        db.close()
+    if not row:
+        return None
+    params = json.loads(row['request'])
+    for used_up in ('restarts', 'batch_id', 'partial_folder'):
+        params.pop(used_up, None)
+    params['reuse_from'] = row['file_path'] or ''
+    params['redo'] = sorted(picks or {})
+    sources = {m['index']: m for m in json.loads(row['matches'] or '[]')}
+    for number, url in (picks or {}).items():
+        if number not in sources:
+            return None
+        song = sources[number]
+        option = next((o for o in song.get('options') or [] if o['url'] == url), {})
+        sources[number] = {**song, 'url': url, 'sure': True,
+                           'found': option.get('title') or '',
+                           'channel': option.get('channel') or '',
+                           'found_duration': option.get('duration') or 0}
+    params['sources'] = {str(n): m for n, m in sources.items()}
+    new_id = await enqueue_download(params)
+    return {'download_id': new_id, 'title': row['title'], 'artist': row['artist'],
+            'batch_id': None}
+
+
 async def retry_download(download_id: str) -> Optional[dict]:
     """Queue a failed download again as it was. None when it can't be."""
     db = get_db()
@@ -848,6 +1023,10 @@ def get_download_status(download_id: str) -> Optional[dict]:
         d = row_to_dict(row)
         if d:
             d.pop('request', None)   # the whole tracklist, only for a retry
+            try:
+                d.update(_match_summary(json.loads(d.pop('matches', None) or '[]')))
+            except (ValueError, TypeError):
+                pass
             # Map DB column names to the same keys the frontend expects from in-memory state
             d.setdefault('total_tracks', d.get('playlist_count', 0) or 0)
             d['is_playlist'] = bool(d.get('is_playlist'))
@@ -874,6 +1053,7 @@ def get_queue() -> list:
 
         for item in result:
             item.pop('request', None)
+            item.pop('matches', None)
             item['warnings'] = _parse_warnings(item.get('warnings'))
             if item['id'] in download_states:
                 item.update(download_states[item['id']])

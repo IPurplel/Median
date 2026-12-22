@@ -16,6 +16,7 @@ CONFIDENT is reported to the user rather than silently accepted.
 """
 import asyncio
 import re
+import unicodedata
 from enum import Enum
 from typing import Optional
 
@@ -46,20 +47,57 @@ _NOISE_WORDS = {
     'featuring', 'with', 'and', 'explicit', 'remastered', 'visualizer',
 }
 
-_WORD_RE = re.compile(r"[a-z0-9']+")
+_WORD_RE = re.compile(r"[^\W_]+")
+
+# Labels Spotify adds to a title that an upload of the same song rarely has.
+_LABEL_RE = re.compile(
+    r"\s*[(\[](?:feat\.?|ft\.?|featuring|with)\s[^)\]]*[)\]]"
+    r"|\s+-\s+(?:\d{4}\s+)?(?:digital\s+)?remaster(?:ed)?(?:\s+version)?(?:\s+\d{4})?\s*$"
+    r"|\s*[(\[](?:\d{4}\s+)?(?:digital\s+)?remaster(?:ed)?(?:\s+\d{4})?[)\]]",
+    re.IGNORECASE)
+
+# Arabic letters that are typed interchangeably. Hamzas and vowel marks are
+# already gone by then, with the accents of other languages.
+_SAME_LETTER = str.maketrans({'ى': 'ي', 'ة': 'ه', 'ـ': None})
+
+
+def _plain(text: str) -> str:
+    """Lowercase, without accents: "Beyoncé" and "beyonce" are one word."""
+    decomposed = unicodedata.normalize('NFKD', (text or '').casefold())
+    kept = ''.join(c for c in decomposed if not unicodedata.combining(c))
+    # Recomposed, or a Korean syllable would stay in pieces.
+    return unicodedata.normalize('NFC', kept).replace("'", '').replace('’', '').translate(_SAME_LETTER)
 
 
 def _tokens(text: str) -> set:
-    """Comparable word set: lowercased, punctuation-free, noise removed."""
-    words = _WORD_RE.findall((text or '').lower())
-    return {w for w in words if w not in _NOISE_WORDS}
+    """Comparable word set: punctuation-free, accent-free, noise removed."""
+    return {w for w in _WORD_RE.findall(_plain(text)) if w not in _NOISE_WORDS}
 
 
-def _coverage(wanted: set, found: set) -> float:
-    """How much of the wanted title the candidate accounts for (0..1)."""
+def _core_title(title: str) -> str:
+    return _LABEL_RE.sub('', title or '').strip() or (title or '')
+
+
+def _coverage(wanted: set, found: set, text: str = '') -> float:
+    """How much of the wanted title the candidate accounts for (0..1).
+
+    Japanese and Chinese put no spaces between words, so their words are looked
+    for inside `text`, the candidate's plain title.
+    """
     if not wanted:
         return 0.0
-    return len(wanted & found) / len(wanted)
+    hits = sum(1 for w in wanted if w in found or (_unspaced(w) and w in text))
+    return hits / len(wanted)
+
+
+def _unspaced(word: str) -> bool:
+    return any('\u3040' <= c <= '\u30ff' or '\u4e00' <= c <= '\u9fff' for c in word)
+
+
+def _variants(text: str) -> set:
+    """The rendition words in a title. Whole words: "Alive" is not live."""
+    plain = _plain(text)
+    return {w for w in _VARIANT_WORDS if re.search(rf'\b{w}s?\b', plain)}
 
 
 def _is_topic_channel(channel: str) -> bool:
@@ -89,9 +127,11 @@ def score_candidate(candidate: dict, title: str, artist: str,
     if (candidate.get('live_status') or '') in ('is_live', 'is_upcoming'):
         return 0.0
 
-    wanted_title = _tokens(title)
+    wanted_title = _tokens(_core_title(title)) or set(_WORD_RE.findall(_plain(title)))
     wanted_artist = _tokens(artist)
-    found = _tokens(cand_title)
+    plain_title = _plain(cand_title)
+    # Every word, or a song called "The Video" could never be found.
+    found = set(_WORD_RE.findall(plain_title))
     found_channel = _tokens(channel)
 
     # ── duration ──
@@ -107,11 +147,11 @@ def score_candidate(candidate: dict, title: str, artist: str,
         duration_score = 0.0
         duration_weight = 0.0
 
-    title_score = _coverage(wanted_title, found)
+    title_score = _coverage(wanted_title, found, plain_title)
     # The artist may be in the title, the channel, or both.
     artist_score = max(
-        _coverage(wanted_artist, found),
-        _coverage(wanted_artist, found_channel),
+        _coverage(wanted_artist, found, plain_title),
+        _coverage(wanted_artist, found_channel, _plain(channel)),
     )
 
     title_weight, artist_weight = 0.35, 0.20
@@ -126,16 +166,14 @@ def score_candidate(candidate: dict, title: str, artist: str,
     if _is_topic_channel(channel):
         score += 0.15
 
-    lower_cand = cand_title.lower()
-    lower_wanted = f"{title} {artist}".lower()
     # Each additional marker is more evidence this is a different rendition:
     # "Live Grammy Performance (Medley)" is further from the studio track than
     # something merely tagged "Live". Capped so two flags is as bad as five.
-    flags = sum(
-        1 for word in _VARIANT_WORDS
-        if word in lower_cand and word not in lower_wanted
-    )
+    flags = len(_variants(cand_title) - _variants(f"{title} {artist}"))
     score -= 0.30 * min(flags, 2)
+    # And the other way round: the live take was asked for, this isn't one.
+    if _variants(title) - _variants(cand_title):
+        score -= 0.20
 
     return max(0.0, min(1.0, score))
 
@@ -175,19 +213,21 @@ class Match:
     `alternatives` are the runner-up URLs from the same search, best first.
     They cost nothing extra to collect and give the downloader somewhere to go
     when the chosen upload turns out to be undownloadable in practice.
+    `options` describes everything the search found, for choosing by hand.
     """
 
     __slots__ = ('url', 'confidence', 'title', 'channel', 'duration',
-                 'alternatives')
+                 'alternatives', 'options')
 
     def __init__(self, url: str, confidence: float, title: str = '',
-                 channel: str = '', duration: int = 0, alternatives=None):
+                 channel: str = '', duration: int = 0, alternatives=None, options=None):
         self.url = url
         self.confidence = confidence
         self.title = title
         self.channel = channel
         self.duration = duration
         self.alternatives = list(alternatives or [])
+        self.options = list(options or [])
 
     @property
     def is_confident(self) -> bool:
@@ -305,11 +345,23 @@ def match_track_sync(title: str, artist: str, duration: int = 0) -> Optional[Mat
 
     Blocking; call through match_track() from async code.
     """
-    query = _search_query(title, artist)
+    query = _search_query(_core_title(title), artist)
     if not query:
         return None
 
     candidates = _search(query, settings.YT_MATCH_RESULTS)
+    if max((score_candidate(c, title, artist, duration) for c in candidates),
+           default=0) < CONFIDENT:
+        # Nothing convincing. "Topic" brings up the label's own upload, which a
+        # plain search can bury under videos and covers.
+        try:
+            more = _search(f'{query} topic', settings.YT_MATCH_RESULTS)
+        except CandidateProbeError as e:
+            if is_bot_check(e.cause):
+                raise
+            more = []
+        known = {_candidate_url(c) for c in candidates}
+        candidates += [c for c in more if _candidate_url(c) not in known]
 
     def ranked(want_duration: int, penalty: float) -> list:
         scored = [
@@ -362,6 +414,11 @@ def match_track_sync(title: str, artist: str, duration: int = 0) -> Optional[Mat
             channel=candidate.get('channel') or candidate.get('uploader') or '',
             duration=int(candidate.get('duration') or 0),
             alternatives=[u for _, _, u in ordered[i + 1:]][:settings.YT_MATCH_FALLBACKS],
+            options=[{
+                'url': u, 'title': c.get('title') or '',
+                'channel': c.get('channel') or c.get('uploader') or '',
+                'duration': int(c.get('duration') or 0),
+            } for _, c, u in ordered[:8]],
         )
     if probe_error is not None:
         raise probe_error

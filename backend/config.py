@@ -122,6 +122,10 @@ class Settings(BaseSettings):
     # Ask PyPI once a day whether a newer yt-dlp is out.
     YTDLP_UPDATE_CHECK: bool = True
 
+    # Subtitles to put inside YouTube videos, when the uploader added them.
+    # Comma-separated language codes; empty turns it off.
+    SUBTITLE_LANGUAGES: str = "ar,en"
+
     # Look up timed lyrics on lrclib.net for videos made from cover art. Sends
     # the artist, title, album and length of each song.
     LYRICS_LOOKUP: bool = True

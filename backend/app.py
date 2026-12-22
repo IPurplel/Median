@@ -160,8 +160,10 @@ async def lifespan(app: FastAPI):
                 "readable file — continuing without cookies")
     from backend.config import ensure_directories
     ensure_directories()
-    init_db()
+    interrupted = init_db()
     start_scheduler()
+    from backend.queue_manager import resume_downloads, stop_downloads
+    resume_downloads(interrupted)
 
     _http_session = aiohttp.ClientSession(
         timeout=aiohttp.ClientTimeout(total=30),
@@ -186,6 +188,7 @@ async def lifespan(app: FastAPI):
 
     yield
 
+    await stop_downloads()
     for t in list(_cleanup_tasks):
         t.cancel()
     from backend.scheduler import scheduler
@@ -305,6 +308,8 @@ class DownloadRequest(BaseModel):
     # track — only a partial selection needs to be sent.
     selected_tracks: Optional[List[int]] = None
     edits: Optional[MetadataEdits] = None
+    # Cut sponsor messages and talking out of YouTube audio (SponsorBlock).
+    skip_segments: bool = False
 
     @field_validator("url")
     @classmethod
@@ -701,6 +706,7 @@ async def start_download(req: DownloadRequest, request: Request):
         'crossfade_duration': req.crossfade_duration,
         'metadata': meta,
         'quality': req.quality,
+        'skip_segments': req.skip_segments,
         'cover_settings': cover_settings_dict,
         'cover_id': req.cover_id,
         'include_description': req.include_description,
@@ -875,6 +881,7 @@ async def start_discography_download(req: DiscographyDownloadRequest, request: R
             'crossfade': req.crossfade,
             'crossfade_duration': req.crossfade_duration,
             'quality': req.quality,
+            'skip_segments': req.skip_segments,
             'cover_settings': req.cover_settings.dict() if req.cover_settings else None,
             # A single uploaded cover can't stand in for a whole discography —
             # each album keeps its own artwork.
@@ -1537,6 +1544,45 @@ async def cancel(download_id: str):
     return {"cancelled": ok}
 
 
+class RedoRequest(BaseModel):
+    # A song's place on the album -> the YouTube link to use for it.
+    sources: Dict[int, str] = {}
+
+    @field_validator("sources")
+    @classmethod
+    def youtube_videos(cls, v):
+        # Rebuilt from the video's id alone: a playlist in the link would bring
+        # the whole playlist down as one song.
+        clean = {}
+        for number, url in v.items():
+            found = re.search(
+                r'^(?:https?://)?(?:[\w-]+\.)?(?:youtube\.com/(?:watch\?(?:[^#]*&)?v=|shorts/|live/)'
+                r'|youtu\.be/)([\w-]{11})(?![\w-])', (url or '').strip())
+            if not found:
+                raise ValueError("Paste the link of a YouTube video.")
+            clean[number] = f'https://www.youtube.com/watch?v={found[1]}'
+        return clean
+
+
+@app.get("/api/download/{download_id}/matches")
+async def download_matches(download_id: str):
+    """The YouTube upload used for each Spotify song, and the other finds."""
+    from backend.queue_manager import get_matches
+    return get_matches(download_id)
+
+
+@app.post("/api/download/{download_id}/redo", dependencies=[Depends(require_token)])
+async def redo(download_id: str, req: RedoRequest, request: Request):
+    """Fetch what a finished album lacks, or swap songs for other uploads."""
+    if not _rate_check(_get_client_ip(request), limit=_RL_LIMIT, window=_RL_WINDOW):
+        raise HTTPException(429, "Too many requests — please wait before trying again")
+    from backend.queue_manager import redo_download
+    result = await redo_download(download_id, req.sources)
+    if not result:
+        raise HTTPException(404, "That download is no longer on the server. Start it again from its link.")
+    return result
+
+
 @app.post("/api/download/{download_id}/retry", dependencies=[Depends(require_token)])
 async def retry(download_id: str, request: Request):
     """Start a failed download again with exactly the options it had."""
@@ -2036,6 +2082,64 @@ async def get_single_track(download_id: str, filename: str):
         str(track_path),
         headers={"Content-Disposition": content_disposition},
     )
+
+
+_PLAYER_TYPES = {
+    '.mp3': 'audio/mpeg', '.m4a': 'audio/mp4', '.aac': 'audio/aac', '.flac': 'audio/flac',
+    '.ogg': 'audio/ogg', '.opus': 'audio/ogg', '.wav': 'audio/wav',
+    '.mp4': 'video/mp4', '.webm': 'video/webm', '.mkv': 'video/x-matroska',
+}
+
+
+@app.get("/api/download/{download_id}/play")
+async def play(download_id: str, request: Request, track: str = Query("")):
+    """The finished file for the player on the page, in the pieces it asks for.
+
+    Browsers can only jump around in a file that is served by ranges, which
+    FileResponse in this Starlette version doesn't do.
+    """
+    path = _get_download_row_and_file(download_id, allow_dir=True)[1]
+    if track:
+        folder = path
+        path = (folder / track).resolve()
+        if not folder.is_dir() or path.parent != folder:
+            raise HTTPException(400, "Invalid track")
+    if not path.is_file():
+        raise HTTPException(404, "File not found")
+    kind = _PLAYER_TYPES.get(path.suffix.lower())
+    if not kind:
+        raise HTTPException(415, "This kind of file can't be played here")
+
+    size = path.stat().st_size
+    start, end, status = 0, size - 1, 200
+    headers = {'Accept-Ranges': 'bytes', 'Cache-Control': 'private, no-cache'}
+    asked = re.fullmatch(r'bytes=(\d*)-(\d*)', request.headers.get('range', '').strip())
+    if asked and any(asked.groups()):
+        first, last = asked.groups()
+        if first:
+            start = int(first)
+            end = min(int(last), size - 1) if last else size - 1
+        else:
+            start = max(0, size - int(last))   # the last N bytes
+        if start > end or start >= size:
+            raise HTTPException(416, "Range not satisfiable",
+                                headers={'Content-Range': f'bytes */{size}'})
+        status = 206
+        headers['Content-Range'] = f'bytes {start}-{end}/{size}'
+    headers['Content-Length'] = str(end - start + 1)
+
+    def pieces():
+        left = end - start + 1
+        with open(path, 'rb') as f:
+            f.seek(start)
+            while left > 0:
+                chunk = f.read(min(262144, left))
+                if not chunk:
+                    break
+                left -= len(chunk)
+                yield chunk
+
+    return StreamingResponse(pieces(), status_code=status, media_type=kind, headers=headers)
 
 
 @app.get("/api/queue")

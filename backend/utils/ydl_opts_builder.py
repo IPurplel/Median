@@ -1,6 +1,7 @@
 import os
 from typing import Optional, Callable, Union
 from backend.config import settings
+from backend.logger import app_logger
 from backend.utils.validators import ORIGINAL_BITRATE
 
 
@@ -21,10 +22,57 @@ def new_ydl(opts: dict):
     cookies = cookies_file()
     if cookies and 'cookiefile' not in opts:
         opts = {**opts, 'cookiefile': cookies}
+    skip = opts.get(_SKIP_KEY)
+    if skip:
+        opts = {k: v for k, v in opts.items() if k != _SKIP_KEY}
     ydl = yt_dlp.YoutubeDL(opts)
     if cookies:
         ydl.save_cookies = lambda: None
+    if opts.get('writesubtitles'):
+        _make_subtitles_optional(ydl)
+    if skip:
+        _add_segment_lookup(ydl, skip)
     return ydl
+
+
+_SKIP_KEY = 'median_skip_segments'
+
+# What "Skip ads and talking" cuts, in SponsorBlock's own category names.
+SKIP_CATEGORIES = ('sponsor', 'selfpromo', 'interaction', 'music_offtopic')
+
+
+def _make_subtitles_optional(ydl):
+    """A refused subtitle must not cost the video. yt-dlp aborts on one."""
+    write = ydl._write_subtitles
+
+    def attempt(info, filename):
+        try:
+            return write(info, filename) or []
+        except Exception as e:
+            app_logger.warning(f"Subtitles skipped: {e}")
+            return []   # the ones already written are still embedded
+    ydl._write_subtitles = attempt
+
+
+def _add_segment_lookup(ydl, categories):
+    """Look the segments up before the download, tolerating a silent service."""
+    from yt_dlp.postprocessor.sponsorblock import SponsorBlockPP
+
+    class Lookup(SponsorBlockPP):
+        def _get_sponsor_segments(self, video_id, service):
+            try:
+                return super()._get_sponsor_segments(video_id, service)
+            except Exception as e:
+                app_logger.warning(f"SponsorBlock lookup failed, nothing is cut: {e}")
+                return []
+
+    ydl.add_post_processor(Lookup(ydl, categories=categories), when='after_filter')
+
+
+def _subtitle_languages() -> list:
+    """SUBTITLE_LANGUAGES as yt-dlp patterns: "en" also takes "en-GB"."""
+    codes = [c.strip() for c in settings.SUBTITLE_LANGUAGES.split(',')]
+    return [f'{c}(-.*)?' for c in codes if c]
 
 
 def is_bot_check(err) -> bool:
@@ -94,7 +142,14 @@ def get_ydl_opts(
     output_template: str,
     progress_hook: Optional[Callable] = None,
     quality: Union[str, int] = '',
+    skip_segments: bool = False,
+    extras: bool = True,
 ) -> dict:
+    """yt-dlp options for one job.
+
+    skip_segments cuts what SponsorBlock lists for a YouTube video. extras puts
+    chapters and subtitles in a video; merging videos has no use for either.
+    """
     opts = {
         'quiet': True,
         'no_warnings': True,
@@ -207,6 +262,20 @@ def get_ydl_opts(
                     '/bestvideo+bestaudio/best'
                 )
 
+        # In the order yt-dlp needs: subtitles have to be in the file before
+        # anything is cut from it.
+        in_video = []
+        if extras:
+            languages = _subtitle_languages()
+            if languages:
+                # Written by people only. Automatic captions are often wrong.
+                opts['writesubtitles'] = True
+                opts['subtitleslangs'] = languages
+                in_video.append({'key': 'FFmpegEmbedSubtitle'})
+            in_video.append({'key': 'FFmpegMetadata', 'add_metadata': False,
+                             'add_chapters': True})
+        opts['postprocessors'] = in_video
+
         # Embed the thumbnail as cover art: mp4 carries it in the covr atom,
         # mkv as a 'cover.jpg' attachment. WebM cannot hold embedded images at
         # all (the spec forbids Matroska attachments), so it is left out —
@@ -216,6 +285,7 @@ def get_ydl_opts(
             opts['postprocessors'] = [
                 # The last-resort `/best` can arrive in another container.
                 {'key': 'FFmpegVideoRemuxer', 'preferedformat': fmt},
+                *in_video,
                 {'key': 'FFmpegThumbnailsConvertor', 'format': 'jpg'},
                 {'key': 'EmbedThumbnail'},
             ]
@@ -233,5 +303,16 @@ def get_ydl_opts(
             opts['format'] = 'bestaudio/best'
         opts['writethumbnail'] = True
         opts['postprocessors'] = [{'key': 'FFmpegThumbnailsConvertor', 'format': 'jpg'}]
+
+    if skip_segments:
+        opts[_SKIP_KEY] = SKIP_CATEGORIES
+        steps = opts['postprocessors']
+        # Sound is cut as it came, before converting: a cut FLAC keeps the old
+        # length in its header. In a video the subtitles have to go in first,
+        # and chapters and tags after.
+        at = 0 if download_type != 'video' else next((i for i, p in enumerate(steps) if p['key'] in (
+            'FFmpegMetadata', 'FFmpegThumbnailsConvertor')), len(steps))
+        steps.insert(at, {'key': 'ModifyChapters',
+                          'remove_sponsor_segments': set(SKIP_CATEGORIES)})
 
     return opts

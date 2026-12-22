@@ -371,6 +371,7 @@ async def download_single(
     cover_id: Optional[str] = None,
     download_id: Optional[str] = None,
     quality: str = '',
+    skip_segments: bool = False,
 ) -> Dict[str, Any]:
     import yt_dlp
 
@@ -419,7 +420,8 @@ async def download_single(
                 )
 
     ydl_opts = get_ydl_opts(download_type, fmt, bitrate, temp_template + '.%(ext)s',
-                            make_cancel_hook(download_id, hook), quality=quality)
+                            make_cancel_hook(download_id, hook), quality=quality,
+                            skip_segments=skip_segments)
     # A single download is one video even when its link carries &list= —
     # without this yt-dlp fetched the entire playlist or Mix (BE-034).
     ydl_opts['noplaylist'] = True
@@ -773,6 +775,48 @@ def _parallel_tracks(platform: str) -> int:
     return 1
 
 
+def _bring_finished_songs(source: Path, target: Path, tracks: list,
+                          skip: set = frozenset(), check: bool = False) -> Dict[int, Path]:
+    """Copy songs an earlier run already finished into a new album folder.
+
+    Blocking. With `check`, the earlier run was cut off, so only songs that are
+    plainly whole count: full length, and nothing half-done beside them.
+    Returns {place on the album: file in the new folder}.
+    """
+    from backend.utils.ffmpeg_handler import get_media_duration
+
+    root = Path(settings.UPLOAD_FOLDER).resolve()
+    if not source.is_dir() or root not in source.resolve().parents:
+        return {}
+    lengths = {int(t.get('index') or n): t.get('duration') or 0
+               for n, t in enumerate(tracks, 1)}
+    beside: Dict[int, list] = {}
+    for f in source.iterdir():
+        number = f.name.partition(' - ')[0]
+        if f.is_file() and number.isdigit():
+            beside.setdefault(int(number), []).append(f)
+
+    done = {}
+    for number, files in beside.items():
+        if number in skip or number not in lengths or len(files) != 1:
+            continue
+        file = files[0]
+        if file.suffix.lower() not in _ALBUM_MEDIA_EXTS:
+            continue
+        if check and (not lengths[number] or abs(
+                (get_media_duration(str(file)) or 0) - lengths[number]) > 3):
+            continue
+        try:
+            done[number] = Path(shutil.copy2(file, target / file.name))
+        except OSError as e:
+            app_logger.warning(f"Could not reuse {file.name}: {e}")
+    if done:
+        app_logger.info(f"Reusing {len(done)} finished song(s) from {source.name}")
+    if check:
+        shutil.rmtree(source, ignore_errors=True)
+    return done
+
+
 class _AlbumProgress:
     """Progress of an album whose songs may be downloading side by side."""
 
@@ -834,6 +878,8 @@ async def _download_each_track(
     progress_callback: Optional[Callable],
     download_id: Optional[str] = None,
     quality: str = '',
+    skip_segments: bool = False,
+    finished: Optional[Dict[int, Path]] = None,
 ) -> list:
     """Download an album whose tracks each come from a different source URL.
 
@@ -881,6 +927,10 @@ async def _download_each_track(
         number = int(track.get('index') or position + 1)
         stem = str(album_folder / f"{number:03d} - {sanitize_filename(title)}")
 
+        if number in (finished or {}):
+            results.append((track, str(finished[number])))
+            continue
+
         # Report inside the current track as well as between tracks, so a long
         # song doesn't leave the bar frozen and the estimate going stale.
         def track_hook(d, _pos=position, _title=title):
@@ -903,6 +953,7 @@ async def _download_each_track(
 
         ydl_opts = get_ydl_opts(
             download_type, fmt, bitrate, stem + '.%(ext)s', track_hook, quality=quality,
+            skip_segments=skip_segments,
         )
 
         sources = [track_url] + list(track.get('url_alternatives') or [])
@@ -954,6 +1005,11 @@ async def download_playlist(
     download_id: Optional[str] = None,
     selected_indices: Optional[list] = None,
     quality: str = '',
+    skip_segments: bool = False,
+    reuse_from: str = '',
+    partial_folder: str = '',
+    redo: Optional[list] = None,
+    on_folder: Optional[Callable] = None,
 ) -> Dict[str, Any]:
     import yt_dlp
 
@@ -999,6 +1055,7 @@ async def download_playlist(
                     download_type, fmt, bitrate,
                     str(temp_dir / f"track_{i:03d}") + '.%(ext)s',
                     make_cancel_hook(download_id, merge_hook), quality=quality,
+                    skip_segments=skip_segments, extras=False,
                 )
                 # Same fallback ladder as separate-track downloads: the
                 # matched runner-ups ride along, so one dead primary costs the
@@ -1040,10 +1097,12 @@ async def download_playlist(
                 if f:
                     downloaded_files.append(f)
                     downloaded_tracks.append(track)
-                    if not track.get('duration'):
+                    # Cut songs are shorter than the site says, and the chapters
+                    # of the merged file are placed by these lengths.
+                    if skip_segments or not track.get('duration'):
                         from backend.utils.ffmpeg_handler import get_media_duration
                         dur = get_media_duration(f)
-                        tracks[i]['duration'] = dur or 0
+                        tracks[i]['duration'] = dur or track.get('duration') or 0
                 else:
                     track_title = track.get('title', f'track {i+1}')
                     await _warn(
@@ -1187,6 +1246,18 @@ async def download_playlist(
         # attempt's finished tracks used to stay behind: the retry reserves a
         # fresh "(1)" folder and nothing records the first one (BE-021).
         _register_temp(download_id, 'dir', album_folder)
+        if on_folder:
+            on_folder(str(album_folder))
+        finished = {}
+        # What a restart cut off comes first, then the finished album this one
+        # corrects. In a WebM job a song's sound and its video share a name.
+        for source, cut_off in ((partial_folder, True), (reuse_from, False)):
+            if not source or (cut_off and download_type == 'cover_audio' and ext == 'webm'):
+                continue
+            skip = set(finished) | (set() if cut_off else set(redo or []))
+            finished.update(await asyncio.get_running_loop().run_in_executor(
+                None, _bring_finished_songs, Path(source), album_folder, tracks,
+                skip, cut_off))
 
         # Tracks matched one-by-one to unrelated sources (a Spotify album, whose
         # songs each live on a different YouTube upload) have no single playlist
@@ -1198,18 +1269,25 @@ async def download_playlist(
                 progress_callback,
                 download_id=download_id,
                 quality=quality,
+                skip_segments=skip_segments,
+                finished=finished,
             )
+        elif finished and len(finished) >= len(tracks):
+            pass   # every song was already there
         else:
             # Each file is numbered by the song's place on the album, so a
             # partial selection sorts alongside the rest and songs fetched side
             # by side can't take each other's number.
             numbers = selected_indices or list(range(
                 1, min(track_count or 0, settings.MAX_PLAYLIST_TRACKS) + 1))
+            numbers = [n for n in numbers if n not in finished]
             workers = min(_parallel_tracks(metadata.get('platform')), len(numbers) or 1)
 
             loop = asyncio.get_running_loop()
             position = {int(t.get('index') or n): n - 1 for n, t in enumerate(tracks, 1)}
             progress = _AlbumProgress(tracks, track_count, progress_callback, loop, 95)
+            for number in finished:
+                progress.finish(position.get(number, number - 1))
 
             def hook(d):
                 info = d.get('info_dict') or {}
@@ -1231,7 +1309,7 @@ async def download_playlist(
                 ydl_opts = get_ydl_opts(
                     download_type, fmt, bitrate,
                     str(album_folder / '%(playlist_index,autonumber)03d - %(title)s.%(ext)s'),
-                    quality=quality)
+                    quality=quality, skip_segments=skip_segments)
                 if items:
                     ydl_opts['playlist_items'] = ','.join(str(n) for n in items)
                 else:
@@ -1252,7 +1330,8 @@ async def download_playlist(
             track_errors = _YdlErrorLog()
             if workers == 1:
                 await loop.run_in_executor(
-                    _download_pool, _download, selected_indices or None, track_errors)
+                    _download_pool, _download,
+                    numbers if finished else (selected_indices or None), track_errors)
             else:
                 shares = [numbers[n::workers] for n in range(workers)]
                 logs = [_YdlErrorLog() for _ in shares]
@@ -1277,7 +1356,7 @@ async def download_playlist(
             _check_cancelled(download_id)
 
             if track_errors.messages:
-                if not _album_media_files(album_folder):
+                if len(_album_media_files(album_folder)) <= len(finished):
                     # Nothing came down at all — surface yt-dlp's own reason so
                     # the queue can still tell a dead album from a flaky network.
                     raise RuntimeError(track_errors.messages[0])
@@ -1295,7 +1374,10 @@ async def download_playlist(
 
         if download_type == 'cover_audio':
             cs = cover_settings or {}
-            audio_files = sorted(_album_media_files(album_folder))
+            # Videos brought over from an earlier run are already finished.
+            audio_files = sorted(
+                f for f in _album_media_files(album_folder)
+                if not (f in finished.values() and f.suffix == f'.{ext}'))
 
             cover_path = await _resolve_cover_file(
                 cover_id,
