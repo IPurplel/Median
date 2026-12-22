@@ -6,7 +6,7 @@ services:
       dockerfile: Dockerfile
       args:
         GIT_COMMIT: ${GIT_COMMIT:-unknown}
-    container_name: median
+    container_name: ${MEDIAN_NAME:-median}
     restart: unless-stopped
     env_file: .env
     environment:
@@ -21,6 +21,10 @@ services:
       - median_logs:/app/logs
       # cookies.txt for YouTube's sign-in check (YTDLP_COOKIES_FILE in .env)
       - ./cookies:/app/cookies:ro,z
+      # The update button (updater/install.sh). The site can only leave an
+      # empty file in request/, and read how it went in status/.
+      - ./updater/request:/app/updater/request:z
+      - ./updater/status:/app/updater/status:ro,z
     expose:
       - "5000"
     networks:
@@ -34,7 +38,7 @@ services:
 
   nginx:
     image: nginx:alpine
-    container_name: median_nginx
+    container_name: ${MEDIAN_NAME:-median}_nginx
     restart: unless-stopped
     ports:
       - "${PORT:-8080}:80"

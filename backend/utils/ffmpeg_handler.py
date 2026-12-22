@@ -95,6 +95,20 @@ def run_ffmpeg(args: list, timeout: int = 3600) -> tuple:
         return -1, "", str(e)
 
 
+def aac_tuning(kbps: int) -> list:
+    """Options that make ffmpeg's AAC encoder both faster and more exact.
+
+    Its default search is slow and, measured against the source, further off
+    than the fast one. The tricks it turns on to save space (sharing the sound
+    of both sides, replacing noise) cost most of the time, and with 256 kbps or
+    more there is no space to save.
+    """
+    if kbps < 128:
+        return []
+    plain = ['-aac_is', '0', '-aac_pns', '0', '-aac_ms', '0'] if kbps >= 256 else []
+    return ['-aac_coder', 'fast', *plain]
+
+
 def get_media_duration(file_path: str) -> Optional[float]:
     ffprobe = get_ffprobe_path() or "ffprobe"
     cmd = [
@@ -203,3 +217,49 @@ def get_video_dimensions(file_path: str) -> Optional[tuple]:
     except Exception:
         pass
     return None
+
+
+def get_media_info(file_path: str) -> dict:
+    """What a file really holds: {container, duration, width, height, vcodec,
+    acodec, abr}. Missing streams are simply absent; {} if unreadable."""
+    import json
+    ffprobe = get_ffprobe_path() or "ffprobe"
+    cmd = [
+        ffprobe, "-v", "quiet", "-print_format", "json",
+        "-show_entries",
+        "format=duration,bit_rate"
+        ":stream=codec_type,codec_name,width,height,bit_rate"
+        ":stream_disposition=attached_pic",
+        file_path,
+    ]
+    try:
+        result = subprocess.run(cmd, capture_output=True, text=True,
+                                encoding='utf-8', errors='replace', timeout=30)
+        data = json.loads(result.stdout or '{}') if result.returncode == 0 else {}
+    except Exception:
+        return {}
+    streams = data.get('streams') or []
+    if not streams:
+        return {}
+    fmt = data.get('format') or {}
+    info = {'container': Path(file_path).suffix.lower().lstrip('.')}
+    try:
+        info['duration'] = float(fmt.get('duration') or 0)
+    except ValueError:
+        pass
+    for st in streams:
+        if st.get('codec_type') == 'video' and 'vcodec' not in info:
+            if (st.get('disposition') or {}).get('attached_pic'):
+                continue  # embedded cover art, not a picture that plays
+            info.update(vcodec=st.get('codec_name'),
+                        width=st.get('width'), height=st.get('height'))
+        elif st.get('codec_type') == 'audio' and 'acodec' not in info:
+            info['acodec'] = st.get('codec_name')
+            # Opus and Vorbis don't state a rate per stream; for a file with
+            # nothing else in it the container's own rate is the audio's.
+            rate = st.get('bit_rate')
+            if not rate and not any(s.get('codec_type') == 'video' for s in streams):
+                rate = fmt.get('bit_rate')
+            if rate:
+                info['abr'] = round(int(rate) / 1000)
+    return info

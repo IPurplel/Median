@@ -46,6 +46,10 @@ downloads/
 backups/
 database/
 
+# What the site and the updater tell each other
+updater/request/
+updater/status/
+
 # Tooling
 .claude/
 

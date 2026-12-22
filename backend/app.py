@@ -8,7 +8,8 @@ import secrets
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Optional, List, Literal
+from typing import Dict, Optional, List, Literal
+from urllib.parse import urlparse
 
 import aiohttp
 from fastapi import FastAPI, HTTPException, BackgroundTasks, Query, Security, Depends, UploadFile, File, Request
@@ -16,8 +17,9 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, StreamingResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
-from pydantic import BaseModel, field_validator, model_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
+from backend import follows
 from backend.config import settings, validate_settings
 from backend.db_models import init_db, get_db, row_to_dict
 from backend.logger import app_logger
@@ -27,10 +29,13 @@ from backend.queue_manager import (
 )
 from backend.backup_manager import create_backup, get_backup_list, delete_backup
 from backend.scheduler import start_scheduler
+from backend.utils.edits import apply_edits
 from backend.utils.validators import validate_url, is_valid_uuid, validate_bitrate
 from backend.utils.file_organizer import format_file_size, format_duration
 from backend.utils.ffmpeg_handler import is_ffmpeg_available
-from backend.utils.ydl_opts_builder import cookies_file
+from backend.utils.ydl_opts_builder import cookies_file, cover_container
+from backend.utils import self_update
+from backend.utils.ytdlp_update import available_update
 
 # ── Auth ──────────────────────────────────────────────────────────────────────
 
@@ -157,8 +162,10 @@ async def lifespan(app: FastAPI):
                 "readable file — continuing without cookies")
     from backend.config import ensure_directories
     ensure_directories()
-    init_db()
+    interrupted = init_db()
     start_scheduler()
+    from backend.queue_manager import resume_downloads, stop_downloads
+    resume_downloads(interrupted)
 
     _http_session = aiohttp.ClientSession(
         timeout=aiohttp.ClientTimeout(total=30),
@@ -183,6 +190,7 @@ async def lifespan(app: FastAPI):
 
     yield
 
+    await stop_downloads()
     for t in list(_cleanup_tasks):
         t.cancel()
     from backend.scheduler import scheduler
@@ -244,13 +252,45 @@ class CoverSettings(BaseModel):
     ratio: Literal["1:1", "16:9", "9:16", "4:3", "original"] = "1:1"
     resolution: Literal["low", "medium", "high", "original"] = "original"
     output_format: Literal["mp4", "mkv", "webm"] = "mp4"
+    # What fills the frame around the cover: a blurred copy of it, or a colour
+    # taken from it. 50 is the usual softness.
+    background: Literal["blur", "color"] = "blur"
+    blur: int = Field(50, ge=5, le=100)
 
 
 _FORMATS_BY_TYPE = {
     "audio": ("mp3", "flac", "aac"),
     "video": ("mp4", "mkv", "webm"),
-    "cover_audio": ("mp3",),
+    # The container of the finished video. "mp3" is what older clients send,
+    # with the container in cover_settings.
+    "cover_audio": ("mp4", "mkv", "webm", "mp3"),
 }
+
+
+class MetadataEdits(BaseModel):
+    """Names corrected by hand. Empty ones keep what the site says."""
+    artist: str = Field("", max_length=300)
+    album: str = Field("", max_length=300)
+    title: str = Field("", max_length=300)
+    year: str = Field("", pattern=r"^(\d{4})?$")
+    # Song names by their number on the album.
+    tracks: Dict[int, str] = {}
+
+    @field_validator("artist", "album", "title", mode="before")
+    @classmethod
+    def tidy(cls, v):
+        return _one_line(v)
+
+    @field_validator("tracks")
+    @classmethod
+    def tidy_tracks(cls, v):
+        if len(v) > settings.MAX_PLAYLIST_TRACKS:
+            raise ValueError("Too many song names")
+        return {n: name for n, raw in v.items() if (name := _one_line(raw)[:300])}
+
+
+def _one_line(v) -> str:
+    return re.sub(r"[\x00-\x1f\x7f]+", " ", str(v or "")).strip()
 
 
 class DownloadRequest(BaseModel):
@@ -264,9 +304,14 @@ class DownloadRequest(BaseModel):
     cover_settings: Optional[CoverSettings] = None
     cover_id: Optional[str] = None
     include_description: bool = False
+    # Highest resolution for a real video. Covers always keep their own size.
+    quality: Literal["4320", "2160", "1440", "1080", "720", "480", "360"] = "1080"
     # 1-based positions in the validated tracklist. None/empty means every
     # track — only a partial selection needs to be sent.
     selected_tracks: Optional[List[int]] = None
+    edits: Optional[MetadataEdits] = None
+    # Cut sponsor messages and talking out of YouTube audio (SponsorBlock).
+    skip_segments: bool = False
 
     @field_validator("url")
     @classmethod
@@ -318,15 +363,32 @@ class DownloadRequest(BaseModel):
     def format_matches_type(self):
         # Each field was checked on its own, so "audio + mp4" or "video + mp3"
         # got through and the downloader then searched for an extension it
-        # never produced (API-001). cover_audio fetches mp3 audio and renders
-        # the video container from cover_settings.output_format.
+        # never produced (API-001).
         allowed = _FORMATS_BY_TYPE[self.download_type]
         if self.format not in allowed:
             raise ValueError(
                 f"format {self.format!r} is not valid for download_type "
                 f"{self.download_type!r} (expected one of: {', '.join(allowed)})"
             )
+        if self.download_type == "cover_audio":
+            # One answer to "what will this file be", for the job, the queue
+            # and the history alike. They used to say MP3 for an MP4.
+            self.cover_settings = self.cover_settings or CoverSettings()
+            self.format = cover_container(self.format, self.cover_settings.dict())
+            self.cover_settings.output_format = self.format
         return self
+
+
+# These sites host audio only: there is no video stream to download.
+_AUDIO_ONLY_PLATFORMS = ('soundcloud', 'bandcamp')
+
+
+def _use_cover_video(req: 'DownloadRequest', platform: str):
+    """A video from a site without videos is made from the cover art."""
+    if req.download_type == 'video' and platform in _AUDIO_ONLY_PLATFORMS:
+        req.download_type = 'cover_audio'
+        req.cover_settings = req.cover_settings or CoverSettings()
+        req.cover_settings.output_format = req.format
 
 
 class DiscographyRequest(BaseModel):
@@ -383,13 +445,14 @@ class CoverPreviewRequest(BaseModel):
     cover_id: Optional[str] = None
     ratio: str = "1:1"
     resolution: str = "original"
+    background: Literal["blur", "color"] = "blur"
+    blur: int = Field(50, ge=5, le=100)
 
     @field_validator("thumbnail_url")
     @classmethod
     def must_be_allowed_host(cls, v):
         if v is None:
             return v
-        from urllib.parse import urlparse
         p = urlparse(v)
         if p.scheme not in ("http", "https") or p.netloc not in settings.ALLOWED_THUMBNAIL_HOSTS:
             raise ValueError("thumbnail_url host not permitted")
@@ -440,6 +503,11 @@ def _youtube_challenge_stack() -> tuple:
 
 # ── Endpoints ─────────────────────────────────────────────────────────────────
 
+def _disk_low(free: int, total: int) -> bool:
+    """Under a tenth left, or under 5 GB on a disk where a tenth is a lot."""
+    return free < min(total * 0.1, 5 * 1024**3)
+
+
 @app.get("/api/health")
 async def health():
     import shutil
@@ -456,18 +524,12 @@ async def health():
 
     from backend.queue_manager import active_downloads
 
-    yt_dlp_version = ""
+    # Read from the module: starting yt-dlp for this cost a second of CPU on
+    # every container healthcheck, twice a minute.
     try:
-        proc = await asyncio.create_subprocess_exec(
-            "yt-dlp", "--version",
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
-        )
-        stdout, _ = await asyncio.wait_for(proc.communicate(), timeout=5)
-        if proc.returncode == 0:
-            yt_dlp_version = stdout.decode().strip()
+        from yt_dlp.version import __version__ as yt_dlp_version
     except Exception:
-        pass
+        yt_dlp_version = ""
 
     # yt-dlp-ejs ships the YouTube challenge-solver scripts; yt-dlp needs a
     # JS runtime (deno, from the image) to execute them. Both must be present.
@@ -485,7 +547,11 @@ async def health():
         "ffmpeg": is_ffmpeg_available(),
         "db": db_ok,
         "disk_free_gb": round(disk.free / (1024**3), 2) if disk else 0,
+        "disk_free": disk.free if disk else 0,
+        "disk_total": disk.total if disk else 0,
+        "disk_low": bool(disk) and _disk_low(disk.free, disk.total),
         "yt_dlp_version": yt_dlp_version,
+        "yt_dlp_update": available_update(),
         "ejs_available": ejs_available,
         "js_runtime": js_runtime,
         "js_runtime_available": js_runtime_available,
@@ -497,6 +563,47 @@ async def health():
         "active_downloads": len(active_downloads),
         "timestamp": datetime.now().isoformat(),
     }
+
+
+@app.get("/api/update")
+async def update_status():
+    return {
+        **self_update.read_status(),
+        "build": os.environ.get("MEDIAN_BUILD") or "dev",
+        "yt_dlp_update": available_update(),
+    }
+
+
+def _ask_updater(request: Request, *names: str):
+    # Any page open in the same browser can post here. Only Median's own may.
+    origin = request.headers.get('origin')
+    if origin and urlparse(origin).hostname != request.url.hostname:
+        raise HTTPException(403, "Updates can only be started from Median itself.")
+    status = self_update.read_status()
+    if not status['installed']:
+        raise HTTPException(404, "The updater isn't set up on this server.")
+    if status['state'] == 'working':
+        raise HTTPException(409, "An update is already running.")
+    try:
+        for name in names:
+            self_update.ask(name)
+    except OSError as e:
+        app_logger.warning(f"Could not reach the updater: {e}")
+        raise HTTPException(500, "The updater couldn't be reached. Run updater/install.sh again.")
+
+
+@app.post("/api/update", dependencies=[Depends(require_token)])
+async def start_update(request: Request):
+    """Install the newest version. Running downloads go on after the restart."""
+    _ask_updater(request, 'update-fresh' if available_update() else 'update')
+    app_logger.info("Update asked for from the site")
+    return {"success": True}
+
+
+@app.post("/api/update/check", dependencies=[Depends(require_token)])
+async def check_for_update(request: Request):
+    _ask_updater(request, 'check')
+    return {"success": True}
 
 
 @app.get("/api/platforms")
@@ -544,12 +651,40 @@ async def validate(req: ValidateRequest, request: Request):
         raise HTTPException(422, meta['error'])
 
     meta['platform'] = platform
+    # Looked up every time and never cached with the rest.
+    meta = {**meta, 'downloaded_before': _downloaded_before(req.url)}
     if meta.get('duration'):
         meta['duration_display'] = format_duration(meta['duration'])
     if meta.get('total_duration'):
         meta['total_duration_display'] = format_duration(meta['total_duration'])
 
     return meta
+
+
+def _downloaded_before(url: str) -> Optional[dict]:
+    """The last time this link was downloaded, however it was written."""
+    from backend.utils.validators import link_key
+    wanted = link_key(url)
+    db = get_db()
+    try:
+        rows = db.execute(
+            "SELECT h.url, h.format, h.completed_at, h.download_id, d.status, d.file_path "
+            "FROM history h LEFT JOIN downloads d ON d.id = h.download_id "
+            "ORDER BY h.completed_at DESC, h.id DESC"
+        ).fetchall()
+    finally:
+        db.close()
+    for row in rows:
+        if link_key(row['url'] or '') == wanted:
+            ready = (row['status'] == 'completed' and row['file_path']
+                     and Path(row['file_path']).exists())
+            return {
+                'format': row['format'],
+                'completed_at': row['completed_at'],
+                # Still on the server: it can be saved again without downloading.
+                'download_id': row['download_id'] if ready else None,
+            }
+    return None
 
 
 def _apply_track_selection(meta: dict, selected: Optional[List[int]]):
@@ -571,6 +706,7 @@ def _apply_track_selection(meta: dict, selected: Optional[List[int]]):
         return meta, None  # everything ticked — same as a normal download
 
     meta = dict(meta)
+    meta.setdefault('album_track_count', len(tracks))
     meta['tracks'] = [tracks[i - 1] for i in indices]
     meta['track_count'] = len(indices)
     meta['total_duration'] = sum((t.get('duration') or 0) for t in meta['tracks'])
@@ -588,6 +724,7 @@ async def start_download(req: DownloadRequest, request: Request):
     is_valid, platform, error = validate_url(req.url, max_length=settings.MAX_URL_LENGTH)
     if not is_valid:
         raise HTTPException(400, error)
+    _use_cover_video(req, platform)
 
     meta = await extract_metadata(req.url)
     if 'error' in meta:
@@ -596,11 +733,15 @@ async def start_download(req: DownloadRequest, request: Request):
     meta['platform'] = platform
 
     meta, selected_indices = _apply_track_selection(meta, req.selected_tracks)
+    edits = req.edits.model_dump() if req.edits else None
+    if not any((edits or {}).values()):
+        edits = None
 
     cover_settings_dict = req.cover_settings.dict() if req.cover_settings else None
 
     download_id = await enqueue_download({
-        'url': req.url,
+        # An artist page stands for the album it opened.
+        'url': meta.get('use_url') or req.url,
         'download_type': req.download_type,
         'format': req.format,
         'bitrate': req.bitrate,
@@ -608,18 +749,95 @@ async def start_download(req: DownloadRequest, request: Request):
         'crossfade': req.crossfade,
         'crossfade_duration': req.crossfade_duration,
         'metadata': meta,
+        'quality': req.quality,
+        'skip_segments': req.skip_segments,
         'cover_settings': cover_settings_dict,
         'cover_id': req.cover_id,
         'include_description': req.include_description,
         'selected_indices': selected_indices,
+        'edits': edits,
     })
 
+    shown = apply_edits(meta, edits)
     return {
         'download_id': download_id,
         'status': 'queued',
-        'title': meta.get('title', ''),
-        'artist': meta.get('artist', ''),
+        'title': shown.get('title', ''),
+        'artist': shown.get('artist', ''),
     }
+
+
+class FollowRequest(BaseModel):
+    url: str
+
+
+class FollowAutoRequest(BaseModel):
+    auto_download: bool
+    # The form's choices when it was switched on.
+    options: Optional[DownloadRequest] = None
+
+
+class FollowDismissRequest(BaseModel):
+    url: str = ""
+
+
+def _follow_or_404(result):
+    if result is None:
+        raise HTTPException(404, "This artist is not followed any more")
+    return result
+
+
+@app.get("/api/follows")
+async def get_follows():
+    return {'follows': follows.list_follows(), 'every_hours': settings.FOLLOW_CHECK_HOURS}
+
+
+@app.post("/api/follows", dependencies=[Depends(require_token)])
+async def add_follow(req: FollowRequest, request: Request):
+    if not _rate_check(_get_client_ip(request), limit=_RL_LIMIT, window=_RL_WINDOW):
+        raise HTTPException(429, "Too many requests — please wait before trying again")
+    is_valid, platform, error = validate_url(req.url, max_length=settings.MAX_URL_LENGTH)
+    if not is_valid:
+        raise HTTPException(400, error)
+    from backend.discography import artist_pages
+    if platform not in follows.FOLLOWABLE or not artist_pages(req.url):
+        raise HTTPException(400, "Only Bandcamp artists can be followed for now")
+    meta = await extract_metadata(req.url)
+    try:
+        return await follows.follow(req.url, platform, meta.get('artist') or '')
+    except follows.PageUnreachable as e:
+        raise HTTPException(502, str(e))
+
+
+@app.post("/api/follows/{follow_id}/auto", dependencies=[Depends(require_token)])
+async def set_follow_auto(follow_id: str, req: FollowAutoRequest):
+    options = None
+    if req.auto_download:
+        if not req.options:
+            raise HTTPException(400, "Choose what to download first")
+        _use_cover_video(req.options, 'bandcamp')
+        options = req.options.model_dump(
+            exclude={'url', 'cover_id', 'selected_tracks', 'edits'})
+    return _follow_or_404(follows.set_auto(follow_id, req.auto_download, options))
+
+
+@app.post("/api/follows/{follow_id}/check", dependencies=[Depends(require_token)])
+async def check_follow(follow_id: str, request: Request):
+    if not _rate_check(_get_client_ip(request), limit=_RL_LIMIT, window=_RL_WINDOW):
+        raise HTTPException(429, "Too many requests — please wait before trying again")
+    return _follow_or_404(await follows.check(follow_id))
+
+
+@app.post("/api/follows/{follow_id}/dismiss", dependencies=[Depends(require_token)])
+async def dismiss_follow(follow_id: str, req: FollowDismissRequest):
+    return _follow_or_404(follows.dismiss(follow_id, req.url))
+
+
+@app.delete("/api/follows/{follow_id}", dependencies=[Depends(require_token)])
+async def delete_follow(follow_id: str):
+    if not follows.unfollow(follow_id):
+        raise HTTPException(404, "This artist is not followed any more")
+    return {'ok': True}
 
 
 @app.post("/api/discography")
@@ -680,7 +898,6 @@ async def start_discography_download(req: DiscographyDownloadRequest, request: R
             f"Too many albums selected (max {settings.MAX_DISCOGRAPHY_ALBUMS})"
         )
 
-    cover_settings_dict = req.cover_settings.dict() if req.cover_settings else None
     artist = base_meta.get('artist', '')
     batch_id = str(uuid.uuid4())
 
@@ -696,6 +913,7 @@ async def start_discography_download(req: DiscographyDownloadRequest, request: R
         if not is_valid:
             skipped.append({'url': album_url, 'reason': error})
             continue
+        _use_cover_video(req, platform)
 
         title = (album.get('title') or '').strip() or album_url
         download_id = await enqueue_download({
@@ -706,7 +924,9 @@ async def start_discography_download(req: DiscographyDownloadRequest, request: R
             'concatenate': req.concatenate,
             'crossfade': req.crossfade,
             'crossfade_duration': req.crossfade_duration,
-            'cover_settings': cover_settings_dict,
+            'quality': req.quality,
+            'skip_segments': req.skip_segments,
+            'cover_settings': req.cover_settings.dict() if req.cover_settings else None,
             # A single uploaded cover can't stand in for a whole discography —
             # each album keeps its own artwork.
             'cover_id': None,
@@ -1368,6 +1588,58 @@ async def cancel(download_id: str):
     return {"cancelled": ok}
 
 
+class RedoRequest(BaseModel):
+    # A song's place on the album -> the YouTube link to use for it.
+    sources: Dict[int, str] = {}
+
+    @field_validator("sources")
+    @classmethod
+    def youtube_videos(cls, v):
+        # Rebuilt from the video's id alone: a playlist in the link would bring
+        # the whole playlist down as one song.
+        clean = {}
+        for number, url in v.items():
+            found = re.search(
+                r'^(?:https?://)?(?:[\w-]+\.)?(?:youtube\.com/(?:watch\?(?:[^#]*&)?v=|shorts/|live/)'
+                r'|youtu\.be/)([\w-]{11})(?![\w-])', (url or '').strip())
+            if not found:
+                raise ValueError("Paste the link of a YouTube video.")
+            clean[number] = f'https://www.youtube.com/watch?v={found[1]}'
+        return clean
+
+
+@app.get("/api/download/{download_id}/matches")
+async def download_matches(download_id: str):
+    """The YouTube upload used for each Spotify song, and the other finds."""
+    from backend.queue_manager import get_matches
+    return get_matches(download_id)
+
+
+@app.post("/api/download/{download_id}/redo", dependencies=[Depends(require_token)])
+async def redo(download_id: str, req: RedoRequest, request: Request):
+    """Fetch what a finished album lacks, or swap songs for other uploads."""
+    if not _rate_check(_get_client_ip(request), limit=_RL_LIMIT, window=_RL_WINDOW):
+        raise HTTPException(429, "Too many requests — please wait before trying again")
+    from backend.queue_manager import redo_download
+    result = await redo_download(download_id, req.sources)
+    if not result:
+        raise HTTPException(404, "That download is no longer on the server. Start it again from its link.")
+    return result
+
+
+@app.post("/api/download/{download_id}/retry", dependencies=[Depends(require_token)])
+async def retry(download_id: str, request: Request):
+    """Start a failed download again with exactly the options it had."""
+    ip = _get_client_ip(request)
+    if not _rate_check(ip, limit=_RL_LIMIT, window=_RL_WINDOW):
+        raise HTTPException(429, "Too many requests — please wait before trying again")
+    from backend.queue_manager import retry_download
+    result = await retry_download(download_id)
+    if not result:
+        raise HTTPException(404, "This download can't be retried. Start it again from its link.")
+    return result
+
+
 @app.post("/api/download/{download_id}/keep", dependencies=[Depends(require_token)])
 async def set_keep(download_id: str, req: KeepFileRequest):
     db = get_db()
@@ -1430,6 +1702,8 @@ _PLATFORM_LABELS = {'youtube': 'YouTube', 'soundcloud': 'SoundCloud', 'bandcamp'
 def _format_release_date(raw) -> str:
     """YYYYMMDD → 'March 14, 2011' (the way Bandcamp displays it)."""
     digits = ''.join(c for c in str(raw or '') if c.isdigit())
+    if len(digits) == 4:
+        return digits   # only the year is known, when it was corrected by hand
     if len(digits) < 8:
         return ''
     try:
@@ -1442,7 +1716,6 @@ def _format_release_date(raw) -> str:
 def _artist_page_url(row) -> str:
     """The artist's page (not the album page): stored channel/uploader URL when
     the platform reports one, otherwise derived from the download URL."""
-    from urllib.parse import urlparse
 
     stored = (row['artist_url'] if 'artist_url' in row.keys() else '') or ''
     if stored.startswith('http'):
@@ -1477,6 +1750,10 @@ def _description_footer(row, artist: str) -> list:
     if url.startswith('http'):
         label = _PLATFORM_LABELS.get(row['platform'], (row['platform'] or 'Source').title())
         lines.append(f"{label} : {url}")
+    # The band's own channel, when its Bandcamp page links to one.
+    youtube = (row['youtube_url'] if 'youtube_url' in row.keys() else '') or ''
+    if youtube.startswith('http'):
+        lines.append(f"YouTube : {youtube}")
     released = _format_release_date(row['release_date'] if 'release_date' in row.keys() else '')
     if released:
         lines.append(f"Released : {released}")
@@ -1499,33 +1776,37 @@ def _description_footer(row, artist: str) -> list:
     return lines
 
 
+def _description_heading(row) -> list:
+    """The band on the first line, what was downloaded on the second.
+
+    The two trailing spaces are Markdown's line break; pasted as plain text
+    they are invisible.
+    """
+    artist = (row['artist'] or '').strip() or 'Unknown Artist'
+    title = (row['title'] or '').strip()
+    album = (row['album'] or '').strip()
+    if row['is_playlist']:
+        second = album or title or 'Album'
+    elif album and title and album.lower() != title.lower():
+        second = f"{album} / {title}"
+    else:
+        second = title or album or 'Untitled'
+    return [f"{artist}  ", second]
+
+
 def _build_description_md(row, chapters: list) -> str:
     artist = row['artist'] or 'Unknown Artist'
-    album = row['album'] or row['title'] or 'Album'
     lyrics = [
         e for e in _row_json_list(row, 'lyrics')
         if (e.get('lyrics') or '').strip()
     ]
-    footer = _description_footer(row, artist)
+    lines = _description_heading(row)
 
-    # Separate-track downloads with lyrics: one self-contained block per song
-    # ("## title" + Lyrics + source/tags/credits), ready to paste per upload.
-    if not chapters and lyrics:
-        blocks = []
-        for entry in lyrics:
-            l_title = (entry.get('title') or '?').strip()
-            blocks.append("\n".join(
-                [f"## {l_title}", "Lyrics:", "", entry['lyrics'].strip(), ""] + footer
-            ))
-        return "\n\n".join(blocks) + "\n"
-
-    # Merged albums (and downloads without lyrics): album-wide layout.
-    lines = [f"# {artist} / {album}"]
     if chapters:
         lines += ["", "-- TRACKLIST --"]
         lines += [f"{c['time']} - {c['title'] or '?'}" for c in chapters]
 
-    if lyrics:
+    if lyrics and chapters:
         time_by_title = {
             (c['title'] or '').strip().lower(): c['time'] for c in chapters
         }
@@ -1535,8 +1816,16 @@ def _build_description_md(row, chapters: list) -> str:
             t = time_by_title.get(l_title.lower())
             header = f"====== {t} - {l_title} ======" if t else f"====== {l_title} ======"
             lines += ["", header, "", entry['lyrics'].strip()]
+    elif lyrics and row['is_playlist']:
+        # Separate songs: the band and album are said once, at the top.
+        for position, entry in enumerate(lyrics, 1):
+            number = entry.get('number') or position
+            lines += ["", f"{number}. {(entry.get('title') or '?').strip()}", "",
+                      entry['lyrics'].strip()]
+    elif lyrics:
+        lines += ["", "Lyrics:", "", lyrics[0]['lyrics'].strip()]
 
-    lines += [""] + footer
+    lines += [""] + _description_footer(row, artist)
     return "\n".join(lines) + "\n"
 
 
@@ -1570,12 +1859,14 @@ def _safe_description_md(row, chapters: list) -> str:
         )
 
     artist = row['artist'] or 'Unknown Artist'
-    album = row['album'] or row['title'] or 'Album'
-    lines = [f"# {artist} / {album}"]
+    lines = _description_heading(row)
     url = (row['url'] or '').strip()
     if url.startswith('http'):
         label = _PLATFORM_LABELS.get(row['platform'], (row['platform'] or 'Source').title())
         lines += ["", f"{label} : {url}"]
+        youtube = (row['youtube_url'] if 'youtube_url' in row.keys() else '') or ''
+        if youtube.startswith('http'):
+            lines.append(f"YouTube : {youtube}")
     lines += ["", (
         f"No copyright infringement intended. All credit and rights belong to {artist}. "
         f"Please support the original release."
@@ -1836,6 +2127,64 @@ async def get_single_track(download_id: str, filename: str):
     )
 
 
+_PLAYER_TYPES = {
+    '.mp3': 'audio/mpeg', '.m4a': 'audio/mp4', '.aac': 'audio/aac', '.flac': 'audio/flac',
+    '.ogg': 'audio/ogg', '.opus': 'audio/ogg', '.wav': 'audio/wav',
+    '.mp4': 'video/mp4', '.webm': 'video/webm', '.mkv': 'video/x-matroska',
+}
+
+
+@app.get("/api/download/{download_id}/play")
+async def play(download_id: str, request: Request, track: str = Query("")):
+    """The finished file for the player on the page, in the pieces it asks for.
+
+    Browsers can only jump around in a file that is served by ranges, which
+    FileResponse in this Starlette version doesn't do.
+    """
+    path = _get_download_row_and_file(download_id, allow_dir=True)[1]
+    if track:
+        folder = path
+        path = (folder / track).resolve()
+        if not folder.is_dir() or path.parent != folder:
+            raise HTTPException(400, "Invalid track")
+    if not path.is_file():
+        raise HTTPException(404, "File not found")
+    kind = _PLAYER_TYPES.get(path.suffix.lower())
+    if not kind:
+        raise HTTPException(415, "This kind of file can't be played here")
+
+    size = path.stat().st_size
+    start, end, status = 0, size - 1, 200
+    headers = {'Accept-Ranges': 'bytes', 'Cache-Control': 'private, no-cache'}
+    asked = re.fullmatch(r'bytes=(\d*)-(\d*)', request.headers.get('range', '').strip())
+    if asked and any(asked.groups()):
+        first, last = asked.groups()
+        if first:
+            start = int(first)
+            end = min(int(last), size - 1) if last else size - 1
+        else:
+            start = max(0, size - int(last))   # the last N bytes
+        if start > end or start >= size:
+            raise HTTPException(416, "Range not satisfiable",
+                                headers={'Content-Range': f'bytes */{size}'})
+        status = 206
+        headers['Content-Range'] = f'bytes {start}-{end}/{size}'
+    headers['Content-Length'] = str(end - start + 1)
+
+    def pieces():
+        left = end - start + 1
+        with open(path, 'rb') as f:
+            f.seek(start)
+            while left > 0:
+                chunk = f.read(min(262144, left))
+                if not chunk:
+                    break
+                left -= len(chunk)
+                yield chunk
+
+    return StreamingResponse(pieces(), status_code=status, media_type=kind, headers=headers)
+
+
 @app.get("/api/queue")
 async def queue():
     return get_queue()
@@ -2040,7 +2389,6 @@ async def download_backup(backup_id: str):
 
 @app.get("/api/thumbnail")
 async def thumbnail_proxy(url: str = Query(...), request: Request = None):
-    from urllib.parse import urlparse
 
     ip = _get_client_ip(request) if request else "unknown"
     if not _rate_check(ip, limit=120, window=60):
@@ -2188,10 +2536,11 @@ def _sniff_image_mime(path: str) -> str:
 @app.post("/api/cover/preview", dependencies=[Depends(require_token)])
 async def cover_preview(req: CoverPreviewRequest, request: Request = None):
     from backend.image_processor import (
-        download_cover_image, process_cover_image, get_target_dimensions
+        download_cover_image, process_cover_image
     )
     ip = _get_client_ip(request) if request else "unknown"
-    if not _rate_check(ip, limit=20, window=60):
+    # The preview follows every shape and size change, so it is called often.
+    if not _rate_check(f"preview:{ip}", limit=60, window=60):
         raise HTTPException(429, "Too many requests — please wait")
 
     if not req.thumbnail_url and not req.cover_id:
@@ -2219,8 +2568,8 @@ async def cover_preview(req: CoverPreviewRequest, request: Request = None):
         if not cover:
             raise HTTPException(400, "Could not download thumbnail")
 
-        processed = await process_cover_image(cover, req.ratio, req.resolution)
-        w, h = get_target_dimensions(req.ratio, req.resolution)
+        processed = await process_cover_image(
+            cover, req.ratio, req.resolution, background=req.background, blur=req.blur)
 
         import base64
         with open(processed, 'rb') as f:
@@ -2237,20 +2586,24 @@ async def cover_preview(req: CoverPreviewRequest, request: Request = None):
 
         size = os.path.getsize(processed)
 
-        # 'original' ratio or resolution skips the fixed-dim calc; read the
-        # actual dimensions back from the file so the preview shows real W×H.
-        if not w:
-            try:
-                from PIL import Image as _PILImage
-                with _PILImage.open(processed) as _im:
-                    w, h = _im.size
-            except Exception:
-                w, h = None, None
+        # Read back from the files, so the preview shows the real size and
+        # knows whether there is any background to choose.
+        w = h = None
+        padded = False
+        try:
+            from PIL import Image as _PILImage
+            with _PILImage.open(processed) as _im:
+                w, h = _im.size
+            with _PILImage.open(cover) as _im:
+                padded = abs(_im.width / _im.height - w / h) > 0.02 * w / h
+        except Exception:
+            pass
 
         return {
             'preview': f"data:{mime_type};base64,{b64}",
             'dimensions': f"{w}x{h}" if w else "original",
             'size': format_file_size(size),
+            'padded': padded,
         }
     finally:
         if tmp_path and os.path.exists(tmp_path):

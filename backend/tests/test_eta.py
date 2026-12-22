@@ -269,7 +269,7 @@ def test_an_album_download_reports_a_countdown(monkeypatch, tmp_path):
                 # extrapolate from by the second track.
                 clock[0] += 10.0
                 hook({'status': 'downloading', 'downloaded_bytes': 500,
-                      'total_bytes': 1000, '_speed_str': '1.00MiB/s'})
+                      'total_bytes': 1000, 'speed': 1048576})
             out = self.opts['outtmpl'].replace('.%(ext)s', '.mp3')
             from pathlib import Path as _P
             _P(out).parent.mkdir(parents=True, exist_ok=True)

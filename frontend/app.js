@@ -4,10 +4,8 @@ const API = '';  // Same origin
 
 // ── State ────────────────────────────────────────────────────────────────────
 let currentMeta = null;
-let currentDownloadType = 'audio';
-let currentFormat = 'mp3';
-let currentBitrate = '320';
-let currentCoverSettings = { ratio: '1:1', resolution: 'original', output_format: 'mp4' };
+let currentDownloadType = 'audio';   // what the form shows for this link
+let currentCoverSettings = {};   // filled from the remembered choices below
 let currentCrossfade = { enabled: false, duration: 2.0 };
 let customCoverId = null;
 const submittedCoverIds = new Set();  // covers a queued download depends on
@@ -69,6 +67,55 @@ function storageGet(key, fallback = null) {
 
 function storageSet(key, value) {
   try { localStorage.setItem(key, value); } catch (_) { /* not persisted */ }
+}
+
+// ── Remembered choices ────────────────────────────────────────────────────────
+// The last type, format, bitrate and picture settings, kept in this browser.
+// Only a click changes them: a link that can't offer the chosen type shows the
+// nearest one without overwriting what was picked.
+const PREFS_KEY = 'median_choices';
+const prefs = {
+  type: 'audio', audio: 'mp3', video: 'mp4', bitrate: '320',
+  ratio: '1:1', resolution: 'original', quality: '1080',
+  background: 'blur', blur: 50, notify: false, skip: false,
+};
+(function loadPrefs() {
+  let saved = {};
+  try { saved = JSON.parse(storageGet(PREFS_KEY, '{}')) || {}; } catch (_) { /* start fresh */ }
+  const valid = {
+    type: ['audio', 'video', 'cover_audio'], audio: AUDIO_FORMATS, video: VIDEO_FORMATS,
+    bitrate: ['original', '320', '256', '192', '128'],
+    ratio: ['1:1', '16:9', '9:16', '4:3', 'original'],
+    resolution: ['low', 'medium', 'high', 'original'],
+    quality: RESOLUTIONS, background: ['blur', 'color'], notify: [true, false],
+    skip: [true, false],
+    blur: Array.from({ length: 20 }, (_, i) => (i + 1) * 5),
+  };
+  for (const key of Object.keys(prefs)) {
+    if (valid[key].includes(saved[key])) prefs[key] = saved[key];
+  }
+  currentCoverSettings = {
+    ratio: prefs.ratio, resolution: prefs.resolution, output_format: prefs.video,
+    background: prefs.background, blur: prefs.blur,
+  };
+})();
+
+function remember(changes) {
+  Object.assign(prefs, changes);
+  storageSet(PREFS_KEY, JSON.stringify(prefs));
+}
+
+const formatFor = (type) => (type === 'audio' ? prefs.audio : prefs.video);
+const formatLabel = (f) => (f === 'webm' ? 'WebM' : f.toUpperCase());
+
+// "Original" means the file keeps the site's own format, which would silently
+// turn a FLAC request into an .opus (FE-006).
+const bitrateFor = (type, format) =>
+  (type === 'audio' && format === 'flac' && prefs.bitrate === 'original' ? '320' : prefs.bitrate);
+
+function choiceFor(platform) {
+  const type = typeForPlatform(prefs.type, platform);
+  return { type, format: formatFor(type) };
 }
 
 function authHeaders() {
@@ -182,15 +229,18 @@ urlInput.addEventListener('input', () => {
     pill.classList.toggle('active-platform', pill.dataset.platform === found);
   });
 
-  // Show Cover+Audio tab only where there's real square album art to use
-  const coverTab = $('.cover-audio-tab');
-  if (found === 'soundcloud' || found === 'bandcamp' || found === 'spotify') {
-    coverTab.classList.remove('hidden');
-  } else {
-    coverTab.classList.add('hidden');
-    if (currentDownloadType === 'cover_audio') selectType('audio');
-  }
+  if (found) applyPlatform(found);
 });
+
+// Offer only what the site can give: Cover + Audio needs real album art, and
+// SoundCloud and Bandcamp have no video of their own.
+function applyPlatform(platform) {
+  const allowed = allowedTypes(platform);
+  $$('#download-options .type-tab').forEach((tab) => {
+    tab.classList.toggle('hidden', !allowed.includes(tab.dataset.type));
+  });
+  selectType(typeForPlatform(prefs.type, platform));
+}
 
 // ── VALIDATE ─────────────────────────────────────────────────────────────────
 btnValidate.addEventListener('click', validateURL);
@@ -206,8 +256,14 @@ async function validateURL() {
 
   try {
     currentMeta = await api('POST', '/api/validate', { url });
+    const artistPage = !!currentMeta.use_url;
+    if (artistPage) urlInput.value = currentMeta.use_url;
     renderMeta(currentMeta);
     metaSection.classList.remove('hidden');
+    if (artistPage && !$('#discography-option').classList.contains('hidden')) {
+      $('#discography-toggle').checked = true;
+      $('#discography-toggle').dispatchEvent(new Event('change'));
+    }
     metaSection.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
   } catch (err) {
     urlError.textContent = err.message;
@@ -218,7 +274,10 @@ async function validateURL() {
 
 // ── RENDER META ───────────────────────────────────────────────────────────────
 function renderMeta(meta) {
+  resetEdits();
+  syncFollowButton();
   resetDiscographyUI();
+  setFrame('', '');
   const thumbEl = $('#meta-thumbnail');
   const rawThumbUrl = meta.thumbnail || '';
 
@@ -261,30 +320,13 @@ function renderMeta(meta) {
     thumbEl.style.display = 'none';
   }
 
-  // Artist — show prominently, empty string hides the element
-  const artist = (meta.artist || '').trim();
-  const artistEl = $('#meta-artist');
-  artistEl.textContent = artist && artist !== 'Unknown' ? artist : '';
-
-  // Title — for playlists this is the album/playlist name
-  $('#meta-title').textContent = meta.title || '';
-
-  // Album — for playlists show "Album by Artist", for single tracks show album if available
-  const albumEl = $('#meta-album');
-  if (meta.is_playlist) {
-    // Artist next to album name: "by Artist Name" shown under the album title
-    albumEl.textContent = artist ? `by ${artist}` : '';
-    albumEl.style.display = artist ? '' : 'none';
-  } else {
-    // Single track: show album name if it exists
-    const album = (meta.album || '').trim();
-    albumEl.textContent = album ? `from "${album}"` : '';
-    albumEl.style.display = album ? '' : 'none';
-  }
+  showNames(meta);
 
   $('#meta-platform-badge').textContent = (meta.platform || '').charAt(0).toUpperCase() + (meta.platform || '').slice(1);
 
   let sub = '';
+  $('#skip-option').classList.toggle('hidden', !canSkip(meta.platform));
+  $('#skip-toggle').checked = !!prefs.skip;
   if (meta.is_playlist) {
     sub = `${meta.track_count || 0} tracks`;
     let totalDurStr = meta.total_duration_display;
@@ -329,17 +371,6 @@ function renderMeta(meta) {
     tracksHead.classList.add('hidden');
   }
 
-  // Show Cover+Audio tab only for platforms with real album art (not a video
-  // thumbnail) — SoundCloud, Bandcamp and Spotify all publish square covers.
-  const coverTab = $('.cover-audio-tab');
-  const p = meta.platform;
-  if (p === 'soundcloud' || p === 'bandcamp' || p === 'spotify') {
-    coverTab.classList.remove('hidden');
-  } else {
-    coverTab.classList.add('hidden');
-    if (currentDownloadType === 'cover_audio') selectType('audio');
-  }
-
   // Fix 3: Reset concat toggle whenever it's hidden so it doesn't carry over
   // from a previous playlist validation to a new one
   const concatToggle = $('#concat-toggle');
@@ -350,7 +381,179 @@ function renderMeta(meta) {
     currentCrossfade.enabled = false;
     $('#crossfade-duration-row')?.classList.add('hidden');
   }
+
+  applyPlatform(meta.platform);
+
+  const before = meta.downloaded_before;
+  $('#before-note').classList.toggle('hidden', !before);
+  if (before) {
+    $('#before-text').textContent = beforeText(before);
+    $('#before-save').classList.toggle('hidden', !before.download_id);
+    $('#before-save').onclick = () => downloadFile(before.download_id);
+  }
 }
+
+// Band, title and album at the top of the preview.
+function showNames(meta) {
+  // Artist — show prominently, empty string hides the element
+  const artist = (meta.artist || '').trim();
+  const artistEl = $('#meta-artist');
+  artistEl.textContent = artist && artist !== 'Unknown' ? artist : '';
+
+  // Title — for playlists this is the album/playlist name
+  $('#meta-title').textContent = meta.title || '';
+
+  // Album — for playlists show "Album by Artist", for single tracks show album if available
+  const albumEl = $('#meta-album');
+  if (meta.is_playlist) {
+    // Artist next to album name: "by Artist Name" shown under the album title
+    albumEl.textContent = artist ? `by ${artist}` : '';
+    albumEl.style.display = artist ? '' : 'none';
+  } else {
+    // Single track: show album name if it exists
+    const album = (meta.album || '').trim();
+    albumEl.textContent = album ? `from "${album}"` : '';
+    albumEl.style.display = album ? '' : 'none';
+  }
+}
+
+function beforeText(before) {
+  // SQLite's timestamps are UTC and don't say so.
+  const when = fmtDate(`${String(before.completed_at).replace(' ', 'T')}Z`);
+  return `You already downloaded this on ${when}${before.format ? ` as ${formatLabel(before.format)}` : ''}.`;
+}
+
+// ── BEFORE YOU DOWNLOAD ───────────────────────────────────────────────────────
+// The picture and the facts at the top follow every choice on the form, so the
+// file is known before it is made.
+let coverFrame = { src: '', dimensions: '' };   // the frame Cover + Audio will use
+let frameRequest = 0;
+const frameCache = new Map();                   // cover + ratio + resolution → frame
+
+function setFrame(src, dimensions) {
+  coverFrame = { src, dimensions };
+  const img = $('#meta-frame');
+  const on = !!src && currentDownloadType === 'cover_audio';
+  img.classList.toggle('hidden', !on);
+  if (on) img.src = src; else img.removeAttribute('src');
+  $('.meta-thumb-zone').classList.toggle('has-frame', on);
+}
+
+function currentChoice() {
+  const format = formatFor(currentDownloadType);
+  return {
+    type: currentDownloadType,
+    format,
+    bitrate: bitrateFor(currentDownloadType, format),
+    quality: resolutionFor(currentMeta, prefs.quality),
+  };
+}
+
+function updateOutput() {
+  const box = $('#output-facts');
+  if (!currentMeta) { box.classList.add('hidden'); return; }
+  const meta = currentMeta;
+  const merged = $('#concat-toggle').checked;
+  const wantsDiscography = !!$('#discography-toggle')?.checked;
+
+  let seconds;
+  let count = 1;
+  if (meta.is_playlist) {
+    const picked = selectedTrackNumbers();
+    const tracks = meta.tracks || [];
+    count = tracks.length ? picked.length : (meta.track_count || 0);
+    seconds = tracks.length
+      ? picked.reduce((sum, n) => sum + (tracks[n - 1]?.duration || 0), 0)
+      : meta.total_duration || 0;
+  }
+  const out = describeOutput(meta, currentChoice(), { seconds, frame: coverFrame.dimensions });
+
+  const artist = cleanName(meta.artist) || 'Unknown';
+  let file;
+  if (wantsDiscography) file = 'One folder per album';
+  else if (!meta.is_playlist || merged) {
+    file = `${artist} - ${cleanName(meta.title)}${out.ext ? `.${out.ext}` : ''}`;
+  } else {
+    file = `${count} ${out.ext ? `${formatLabel(out.ext)} ` : ''}file${count === 1 ? '' : 's'}`;
+  }
+  const facts = [
+    ['File', file],
+    ['Picture', out.picture],
+    ['Sound', out.sound],
+    ['Size', out.size && !wantsDiscography ? `About ${fmtSize(out.size)}` : ''],
+  ].filter(([, value]) => value);
+  box.innerHTML = facts.map(([name, value]) =>
+    `<div><dt>${name}</dt><dd title="${escHtml(value)}">${escHtml(value)}</dd></div>`).join('');
+  box.classList.remove('hidden');
+
+  // Making the file needs room for the source beside the result.
+  const tight = !wantsDiscography && out.size && diskFree && out.size * 2 > diskFree;
+  $('#space-note').classList.toggle('hidden', !tight);
+  if (tight) {
+    $('#space-note').textContent = `This may not fit: it needs about ${fmtSize(out.size * 2)} while it is made, and the server has ${fmtSize(diskFree)} free.`;
+  }
+}
+
+// The exact frame the video will show, rendered by the server with the same
+// code as the download.
+async function loadCoverFrame() {
+  const request = ++frameRequest;
+  if (currentDownloadType !== 'cover_audio' || (!customCoverId && !currentMeta?.thumbnail)) {
+    setFrame('', '');
+    updateOutput();
+    return;
+  }
+  const { ratio, resolution, background, blur } = currentCoverSettings;
+  const source = customCoverId ? { cover_id: customCoverId } : { thumbnail_url: currentMeta.thumbnail };
+  const settings = { ratio, resolution, background, blur };
+  const key = JSON.stringify([source, settings]);
+  const info = $('#cover-preview-info');
+  let frame = frameCache.get(key);
+  if (!frame) {
+    info.textContent = 'Loading preview…';
+    try {
+      frame = await api('POST', '/api/cover/preview', { ...settings, ...source });
+    } catch (err) {
+      if (request === frameRequest) {
+        info.textContent = 'Preview failed: ' + err.message;
+        setFrame('', '');
+        updateOutput();
+      }
+      return;
+    }
+    // Frames are whole images, so only the last few are kept.
+    if (frameCache.size >= 12) frameCache.delete(frameCache.keys().next().value);
+    frameCache.set(key, frame);
+  }
+  if (request !== frameRequest) return;   // another choice was made meanwhile
+  setFrame(frame.preview, frame.dimensions);
+  // Nothing to choose when the cover fills the frame.
+  $('#background-field').classList.toggle('hidden', !frame.padded);
+  info.textContent = `${frame.dimensions.replace('x', '×')} · ${frame.size}`;
+  $('#cover-preview-thumb').src = frame.preview;
+  updateOutput();
+}
+const refreshCoverFrame = debounce(loadCoverFrame, 250);
+
+function openPreview() {
+  const frame = $('#meta-frame');
+  const src = frame.classList.contains('hidden') ? $('#meta-thumbnail').getAttribute('src') : frame.src;
+  if (!src) return;
+  $('#preview-full').src = src;
+  $('#preview-modal').classList.remove('hidden');
+  $('#preview-close').focus();
+}
+function closePreview() {
+  $('#preview-modal').classList.add('hidden');
+  $('#btn-open-preview').focus();
+}
+$('#btn-open-preview').addEventListener('click', openPreview);
+$('#preview-modal').addEventListener('click', closePreview);
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape' && !$('#preview-modal').classList.contains('hidden')) closePreview();
+});
+$('#concat-toggle')?.addEventListener('change', updateOutput);
+$('#discography-toggle')?.addEventListener('change', updateOutput);
 
 // ── TRACK PICKER ──────────────────────────────────────────────────────────────
 // Untick any song you don't want and only the ticked ones get downloaded.
@@ -369,6 +572,7 @@ function updateTrackStatus() {
   if (status) status.textContent = `${picked} of ${total} tracks selected`;
   const btn = $('#tracks-selectall');
   if (btn) btn.textContent = picked === total ? 'Deselect all' : 'Select all';
+  updateOutput();
 }
 
 $('#tracks-selectall')?.addEventListener('click', () => {
@@ -521,6 +725,11 @@ $('#discography-selectall')?.addEventListener('click', () => {
   updateDiscoStatus();
 });
 
+// ── SKIPPING ADS (sound that comes from YouTube) ──────────────────────────────
+const canSkip = (platform) => platform === 'youtube' || platform === 'spotify';
+const skipFor = (meta) => !!prefs.skip && canSkip(meta?.platform);
+$('#skip-toggle').addEventListener('change', (e) => remember({ skip: e.target.checked }));
+
 // ── DESCRIPTION FILE OPTION ───────────────────────────────────────────────────
 // Applies to every download type; the last choice is remembered.
 const _descToggle = $('#description-toggle');
@@ -540,101 +749,81 @@ $('#crossfade-duration')?.addEventListener('input', (e) => {
 
 // ── DOWNLOAD TYPE TABS ────────────────────────────────────────────────────────
 $$('#download-options .type-tab').forEach(btn => {
-  btn.addEventListener('click', () => selectType(btn.dataset.type));
+  btn.addEventListener('click', () => {
+    remember({ type: btn.dataset.type });
+    selectType(btn.dataset.type);
+  });
 });
 
+// Shows a type with its remembered settings. Doesn't change what is remembered.
 function selectType(type) {
   currentDownloadType = type;
   $$('#download-options .type-tab').forEach(b => b.classList.toggle('active', b.dataset.type === type));
 
-  const audioFmts  = $('#audio-formats');
-  const videoFmts  = $('#video-formats');
-  const bitrateGrp = $('#bitrate-group');
-  const coverPanel = $('#cover-settings-panel');
-  const bitrateLabel = bitrateGrp?.querySelector('.row-label');
+  $('#audio-formats').classList.toggle('hidden', type !== 'audio');
+  $('#video-formats').classList.toggle('hidden', type !== 'video');
+  $('#cover-settings-panel').classList.toggle('hidden', type !== 'cover_audio');
+  $('#quality-group').classList.toggle('hidden', type !== 'video');
+  fillResolutions();
+  $('#bitrate-group .row-label').textContent = type === 'audio' ? 'Bitrate' : 'Audio Bitrate';
 
-  if (type === 'audio') {
-    audioFmts.classList.remove('hidden');
-    videoFmts.classList.add('hidden');
-    bitrateGrp.classList.remove('hidden');
-    coverPanel.classList.add('hidden');
-    if (bitrateLabel) bitrateLabel.textContent = 'Bitrate';
-    selectFmt('mp3', 'audio');
+  currentCoverSettings.output_format = prefs.video;
+  const active = (sel, key, value) => $$(sel).forEach((p) => {
+    p.classList.toggle('active', p.dataset[key] === value);
+  });
+  active('#audio-formats .fmt-pill', 'fmt', prefs.audio);
+  active('#video-formats .fmt-pill', 'fmt', prefs.video);
+  active('.outfmt-pill', 'outfmt', prefs.video);
+  active('.ratio-pill[data-ratio]', 'ratio', prefs.ratio);
+  active('.bg-pill', 'bg', prefs.background);
+  syncBackground();
+  active('.res-pill', 'res', prefs.resolution);
 
-  } else if (type === 'video') {
-    audioFmts.classList.add('hidden');
-    videoFmts.classList.remove('hidden');
-    bitrateGrp.classList.remove('hidden');
-    coverPanel.classList.add('hidden');
-    if (bitrateLabel) bitrateLabel.textContent = 'Audio Bitrate';
-    selectFmt('mp4', 'video');
-
-  } else if (type === 'cover_audio') {
-    audioFmts.classList.add('hidden');
-    videoFmts.classList.add('hidden');
-    bitrateGrp.classList.remove('hidden');
-    coverPanel.classList.remove('hidden');
-    if (bitrateLabel) bitrateLabel.textContent = 'Audio Bitrate';
-
-    // Bug #15 fix: re-sync pill active classes from currentCoverSettings state
-    // so DOM and JS state never desync when user switches tabs back and forth
-    $$('.ratio-pill').forEach(p => {
-      p.classList.toggle('active', p.dataset.ratio === currentCoverSettings.ratio);
-    });
-    $$('.res-pill').forEach(p => {
-      p.classList.toggle('active', p.dataset.res === currentCoverSettings.resolution);
-    });
-    $$('.outfmt-pill').forEach(p => {
-      p.classList.toggle('active', p.dataset.outfmt === currentCoverSettings.output_format);
-    });
-  }
-
-  syncBitrateOptions();
+  syncBitrate();
+  loadCoverFrame();
 }
+
+function fillResolutions() {
+  const select = $('#quality-select');
+  const upTo = currentMeta?.is_playlist ? 'Up to ' : '';
+  select.innerHTML = availableResolutions(currentMeta)
+    .map((q) => `<option value="${q}">${upTo}${resolutionName(q)}</option>`).join('');
+  select.value = resolutionFor(currentMeta, prefs.quality);
+}
+$('#quality-select').addEventListener('change', (e) => {
+  remember({ quality: e.target.value });
+  updateOutput();
+});
 
 // ── FORMAT PILLS ──────────────────────────────────────────────────────────────
-$$('#download-options .fmt-pill').forEach(pill => {
+$$('#audio-formats .fmt-pill').forEach((pill) => {
   pill.addEventListener('click', () => {
-    const group = pill.closest('.format-group');
-    group?.querySelectorAll('.fmt-pill').forEach(p => p.classList.remove('active'));
-    pill.classList.add('active');
-    currentFormat = pill.dataset.fmt;
-    // Show/hide bitrate based on format
-    const bitrateGrp = $('#bitrate-group');
-    if (['mp3', 'aac'].includes(currentFormat)) {
-      bitrateGrp.classList.remove('hidden');
-    } else if (currentFormat === 'flac') {
-      bitrateGrp.classList.add('hidden');
-      // "Original" skips conversion entirely, so with the box hidden it would
-      // silently turn a FLAC request into the source's own .opus (FE-006).
-      if (currentBitrate === 'original') {
-        currentBitrate = '320';
-        $('#bitrate-select').value = '320';
-        syncBitrateHint();
-      }
-    }
+    remember({ audio: pill.dataset.fmt });
+    selectType(currentDownloadType);
   });
 });
-
-function selectFmt(fmt, group) {
-  currentFormat = fmt;
-  const selector = group === 'audio' ? '#audio-formats' : '#video-formats';
-  $$(selector + ' .fmt-pill').forEach(p => {
-    p.classList.toggle('active', p.dataset.fmt === fmt);
+$$('#video-formats .fmt-pill').forEach((pill) => {
+  pill.addEventListener('click', () => {
+    remember({ video: pill.dataset.fmt });
+    selectType(currentDownloadType);
   });
-}
+});
 
 $('#bitrate-select').addEventListener('change', e => {
-  currentBitrate = e.target.value;
-  syncBitrateHint();
+  remember({ bitrate: e.target.value });
+  syncBitrate();
+  updateOutput();
 });
 
-// "Original" keeps the source stream instead of re-encoding it, so the file
-// arrives in whatever format the platform served — the format pills don't
-// apply. Say so rather than letting the mismatch surprise anyone.
-function syncBitrateHint() {
+// "Original" keeps the source sound instead of re-encoding it. For an audio
+// file that also means the site's own format, so say so rather than letting
+// the mismatch surprise anyone.
+function syncBitrate() {
   const grp = $('#bitrate-group');
-  if (!grp) return;
+  const lossless = currentDownloadType === 'audio' && prefs.audio === 'flac';
+  grp.classList.toggle('hidden', lossless);
+  $('#bitrate-select').value = prefs.bitrate;
+
   let hint = $('#bitrate-hint');
   if (!hint) {
     hint = document.createElement('div');
@@ -642,51 +831,61 @@ function syncBitrateHint() {
     hint.className = 'bitrate-hint';
     grp.appendChild(hint);
   }
-  const on = currentBitrate === 'original';
+  const on = prefs.bitrate === 'original';
   hint.classList.toggle('hidden', !on);
-  hint.textContent = on
-    ? 'Saved exactly as the site serves it — no quality loss, and the file keeps its own format (often .mp3, sometimes .opus or .m4a).'
-    : '';
-}
-
-// Cover+Audio has to render a video stream, so it always converts — there is
-// no untouched source to keep.
-function syncBitrateOptions() {
-  const opt = $('#bitrate-select option[value="original"]');
-  if (!opt) return;
-  const allowed = currentDownloadType !== 'cover_audio';
-  opt.disabled = !allowed;
-  opt.hidden = !allowed;
-  if (!allowed && currentBitrate === 'original') {
-    currentBitrate = '320';
-    $('#bitrate-select').value = '320';
+  if (!on) hint.textContent = '';
+  else if (currentDownloadType === 'audio') {
+    hint.textContent = 'Saved exactly as the site serves it — no quality loss, and the file keeps its own format (often .mp3, sometimes .opus or .m4a).';
+  } else if (currentDownloadType === 'video') {
+    hint.textContent = 'The best sound the site has for this video.';
+  } else {
+    hint.textContent = 'The site’s own sound is kept untouched when it fits the format, and converted once at the best quality when it doesn’t. MKV fits everything.';
   }
-  syncBitrateHint();
 }
 
 // ── COVER SETTINGS ────────────────────────────────────────────────────────────
-$$('.ratio-pill').forEach(pill => {
-  pill.addEventListener('click', () => {
-    $$('.ratio-pill').forEach(p => p.classList.remove('active'));
-    pill.classList.add('active');
-    currentCoverSettings.ratio = pill.dataset.ratio;
+function bindCoverPills(selector, onPick) {
+  $$(selector).forEach((pill) => {
+    pill.addEventListener('click', () => {
+      $$(selector).forEach((p) => p.classList.toggle('active', p === pill));
+      onPick(pill);
+    });
   });
+}
+
+bindCoverPills('.ratio-pill[data-ratio]', (pill) => {
+  currentCoverSettings.ratio = pill.dataset.ratio;
+  remember({ ratio: pill.dataset.ratio });
+  refreshCoverFrame();
+});
+bindCoverPills('.res-pill', (pill) => {
+  currentCoverSettings.resolution = pill.dataset.res;
+  remember({ resolution: pill.dataset.res });
+  refreshCoverFrame();
+});
+bindCoverPills('.bg-pill', (pill) => {
+  currentCoverSettings.background = pill.dataset.bg;
+  remember({ background: pill.dataset.bg });
+  syncBackground();
+  refreshCoverFrame();
+});
+$('#blur-range').addEventListener('input', (e) => {
+  currentCoverSettings.blur = Number(e.target.value);
+  remember({ blur: currentCoverSettings.blur });
+  syncBackground();
+  refreshCoverFrame();
 });
 
-$$('.res-pill').forEach(pill => {
-  pill.addEventListener('click', () => {
-    $$('.res-pill').forEach(p => p.classList.remove('active'));
-    pill.classList.add('active');
-    currentCoverSettings.resolution = pill.dataset.res;
-  });
-});
+function syncBackground() {
+  $('#blur-control').classList.toggle('hidden', prefs.background !== 'blur');
+  $('#blur-range').value = prefs.blur;
+  $('#blur-value').textContent = `${prefs.blur}%`;
+}
 
-$$('.outfmt-pill').forEach(pill => {
-  pill.addEventListener('click', () => {
-    $$('.outfmt-pill').forEach(p => p.classList.remove('active'));
-    pill.classList.add('active');
-    currentCoverSettings.output_format = pill.dataset.outfmt;
-  });
+bindCoverPills('.outfmt-pill', (pill) => {
+  currentCoverSettings.output_format = pill.dataset.outfmt;
+  remember({ video: pill.dataset.outfmt });
+  updateOutput();
 });
 
 // ── CUSTOM COVER UPLOAD ───────────────────────────────────────────────────────
@@ -710,10 +909,7 @@ $('#cover-file-input').addEventListener('change', async (e) => {
     $('#custom-cover-name').textContent = data.filename;
     $('#btn-clear-cover').classList.remove('hidden');
 
-    // Show uploaded image in the preview slot immediately
-    $('#cover-preview-img').classList.remove('hidden');
-    $('#cover-preview-thumb').src = `/api/cover/upload/${customCoverId}`;
-    $('#cover-preview-info').textContent = file.name;
+    loadCoverFrame();
   } catch (err) {
     toast('Cover upload failed: ' + err.message, 'error');
   }
@@ -734,6 +930,7 @@ $('#btn-clear-cover').addEventListener('click', () => {
   $('#cover-preview-img').classList.add('hidden');
   $('#cover-preview-thumb').src = '';
   $('#cover-preview-info').textContent = '';
+  loadCoverFrame();
 });
 
 $('#btn-cover-preview').addEventListener('click', async () => {
@@ -741,24 +938,8 @@ $('#btn-cover-preview').addEventListener('click', async () => {
     toast('No thumbnail or custom image available', 'error');
     return;
   }
-  $('#cover-preview-info').textContent = 'Loading preview...';
-  try {
-    const payload = {
-      ratio: currentCoverSettings.ratio,
-      resolution: currentCoverSettings.resolution,
-    };
-    if (customCoverId) {
-      payload.cover_id = customCoverId;
-    } else {
-      payload.thumbnail_url = currentMeta.thumbnail;
-    }
-    const result = await api('POST', '/api/cover/preview', payload);
-    $('#cover-preview-img').classList.remove('hidden');
-    $('#cover-preview-thumb').src = result.preview;
-    $('#cover-preview-info').textContent = `${result.dimensions} · ${result.size}`;
-  } catch (err) {
-    $('#cover-preview-info').textContent = 'Preview failed: ' + err.message;
-  }
+  await loadCoverFrame();
+  $('#cover-preview-img').classList.toggle('hidden', !coverFrame.src);
 });
 
 // ── DOWNLOAD ─────────────────────────────────────────────────────────────────
@@ -775,16 +956,14 @@ async function startDownload() {
   try {
     const url = urlInput.value.trim();
     const concatenate = $('#concat-toggle').checked;
-    let fmt = currentFormat;
-    if (currentDownloadType === 'cover_audio') {
-      fmt = 'mp3';
-    }
+    const choice = currentChoice();
 
     const body = {
       url,
-      download_type: currentDownloadType,
-      format: fmt,
-      bitrate: currentBitrate,
+      download_type: choice.type,
+      format: choice.format,
+      bitrate: choice.bitrate,
+      quality: choice.quality,
       concatenate,
       // Crossfade only applies when merging into a single file.
       crossfade: concatenate && currentCrossfade.enabled,
@@ -792,6 +971,8 @@ async function startDownload() {
       cover_settings: currentDownloadType === 'cover_audio' ? currentCoverSettings : null,
       cover_id: currentDownloadType === 'cover_audio' ? customCoverId : null,
       include_description: $('#description-toggle')?.checked || false,
+      edits: currentEdits,
+      skip_segments: skipFor(currentMeta),
     };
 
     if (body.cover_id) submittedCoverIds.add(body.cover_id);
@@ -851,13 +1032,52 @@ async function startDownload() {
 
 // Shared terminal-state notifier: success/error toast, plus one warning toast
 // per non-fatal fallback the backend reported (e.g. crossfade → hard cut).
-function notifyFinished(s, fallbackTitle) {
+function notifyFinished(s, fallbackTitle, inBatch = false) {
+  const name = s.title || fallbackTitle;
+  // A discography is announced once, when all of it is done.
+  if (!inBatch && s.status === 'completed') browserNotify('Download finished', name, s.download_id);
+  if (!inBatch && s.status === 'error') browserNotify('Download failed', name, s.download_id);
   if (s.status === 'completed') {
     toast(`Downloaded: ${s.title || fallbackTitle}`, 'success');
     (s.warnings || []).forEach((w) => toast(w, 'warning', 7000));
   }
   if (s.status === 'error') toast(`Error: ${s.error_message || 'Download failed'}`, 'error');
 }
+
+// ── Browser notifications ─────────────────────────────────────────────────────
+const notifyOn = () => prefs.notify && window.Notification?.permission === 'granted';
+
+function browserNotify(title, body, tag) {
+  // Someone looking at the page already sees it there.
+  if (!notifyOn() || (document.visibilityState === 'visible' && document.hasFocus())) return;
+  try {
+    const n = new Notification(title, { body, tag });
+    n.onclick = () => { window.focus(); n.close(); };
+  } catch (_) { /* some phones only allow these from a service worker */ }
+}
+
+function syncNotifyButton() {
+  const btn = $('#btn-notify');
+  btn.classList.toggle('is-on', notifyOn());
+  btn.setAttribute('aria-pressed', String(notifyOn()));
+  btn.title = notifyOn() ? 'Notifications are on' : 'Notify me when a download finishes';
+}
+
+$('#btn-notify').addEventListener('click', async () => {
+  if (notifyOn()) {
+    remember({ notify: false });
+    toast('Notifications are off', 'info');
+  } else if (!window.isSecureContext || !window.Notification) {
+    toast('Browsers only allow notifications on localhost or an HTTPS address.', 'warning', 7000);
+  } else if (await Notification.requestPermission() === 'granted') {
+    remember({ notify: true });
+    toast('You’ll get a notification when a download finishes', 'success');
+  } else {
+    toast('Notifications are blocked for this page. Allow them in the browser’s site settings.', 'warning', 7000);
+  }
+  syncNotifyButton();
+});
+syncNotifyButton();
 
 let _pageHidden = document.hidden;
 document.addEventListener('visibilitychange', () => {
@@ -871,7 +1091,8 @@ const TERMINAL_STATES = ['completed', 'error', 'cancelled', 'cleaned'];
 const STATUS_BATCH = 100;
 
 async function pollTrackedDownloads() {
-  if (_pageHidden) return;
+  // A hidden page doesn't need the progress, unless it has to announce the end.
+  if (_pageHidden && !notifyOn()) return;
   const ids = Object.keys(trackedDownloads);
   if (!ids.length) {
     clearInterval(downloadPollTimer);
@@ -967,7 +1188,7 @@ function pollDownloadBatch(items, artist, batchId) {
       updateDlItem(id, s);
       if (['completed', 'error', 'cancelled', 'cleaned'].includes(s.status)) {
         pending.delete(id);
-        notifyFinished(s, titles[id]);
+        notifyFinished(s, titles[id], true);
       }
     });
   };
@@ -994,6 +1215,7 @@ async function finishBatch(batchId) {
     return;
   }
 
+  browserNotify('All albums finished', `${s.completed} of ${s.total} ready`, batchId);
   const failedNote = s.failed ? ` · ${s.failed} failed` : '';
   el.innerHTML = `
     <div>${s.completed} of ${s.total} albums ready${escHtml(failedNote)} · ${fmtSize(s.total_size)}</div>
@@ -1067,7 +1289,12 @@ function pollBatchSummary(batchId) {
   tick();
 }
 
-function buildDlItem(id, title, artist, status, progress, speed, eta, message, total_tracks, is_concatenated, warnings) {
+function typeLabel(s) {
+  const kind = { audio: 'audio', video: 'video', cover_audio: 'cover video' }[s.download_type];
+  return kind && s.format ? `${formatLabel(s.format)} ${kind}` : '';
+}
+
+function buildDlItem(id, title, artist, status, progress, speed, eta, message, total_tracks, is_concatenated, warnings, details = {}) {
   const statusBadge = {
     queued: '<span class="dl-status-badge badge-queued">Queued</span>',
     downloading: '<span class="dl-status-badge badge-downloading">Downloading</span>',
@@ -1076,7 +1303,11 @@ function buildDlItem(id, title, artist, status, progress, speed, eta, message, t
     cancelled: '<span class="dl-status-badge badge-error">Cancelled</span>',
   }[status] || '';
 
-  const metaLeft = message || speed || (status === 'downloading' ? 'Connecting...' : '');
+  // What is really in the finished file, so there is no guessing whether the
+  // MP4 that was asked for is the MP4 that arrived.
+  const finished = status === 'completed'
+    ? describeFinished(details.media_info, details.file_size) : '';
+  const metaLeft = (status === 'error' && details.error_message) || finished || message || speed || (status === 'downloading' ? 'Connecting...' : '');
   // "2m 30s" on its own is ambiguous — it could be elapsed, or the track
   // length. Only running downloads have time remaining at all; a finished one
   // showing a countdown would be nonsense even if a stale value arrived.
@@ -1100,7 +1331,7 @@ function buildDlItem(id, title, artist, status, progress, speed, eta, message, t
     <div class="dl-header">
       <div style="flex:1;min-width:0">
         <div class="dl-title">${escHtml(title || 'Loading...')}</div>
-        <div class="dl-artist">${escHtml(artist || '')}</div>
+        <div class="dl-artist">${escHtml([artist, status === 'completed' ? '' : typeLabel(details)].filter(Boolean).join(' · '))}</div>
       </div>
       ${statusBadge}
       <button class="dl-dismiss-btn" onclick="dismissDl('${id}','${status}')" title="Dismiss">×</button>
@@ -1116,15 +1347,22 @@ function buildDlItem(id, title, artist, status, progress, speed, eta, message, t
     ${status === 'completed' ? `
       <div class="dl-actions">
         <button class="dl-btn" onclick="downloadFile('${id}')">⬇ Download File</button>
+        <button class="dl-btn" data-play="${id}" data-name="${escHtml(title || '')}">▶ Play</button>
         ${showTracks ? `<button class="dl-btn" onclick="toggleTracks('${id}')">↓ Tracks (${total_tracks})</button>` : ''}
         ${showChapters ? `<button class="dl-btn" onclick="toggleChapters('${id}')">≡ Chapters</button>` : ''}
         <button class="dl-btn" onclick="keepFile('${id}', true)">Keep</button>
+        ${details.media_info?.missing ? `<button class="dl-btn redo" onclick="redoDl('${id}')">↻ Get the ${details.media_info.missing} missing song${details.media_info.missing === 1 ? '' : 's'}</button>` : ''}
+        ${details.matched ? `<button class="dl-btn${details.unsure ? ' attention' : ''}" onclick="toggleVersions('${id}')">Wrong version?</button>` : ''}
       </div>` : status === 'downloading' || status === 'queued' ? `
       <div class="dl-actions">
         <button class="dl-btn danger" onclick="dismissDl('${id}','${status}')">✕ Cancel</button>
+      </div>` : status === 'error' ? `
+      <div class="dl-actions">
+        <button class="dl-btn" onclick="retryDl('${id}')">↻ Try again</button>
       </div>` : ''}
     ${tracksSection}
     ${chaptersSection}
+    ${status === 'completed' && details.matched ? `<div id="versions-${id}" class="track-dl-list versions hidden"></div>` : ''}
   `;
 }
 
@@ -1179,8 +1417,9 @@ function updateDlItem(id, s) {
   el.innerHTML = buildDlItem(
     id, s.title, s.artist, s.status,
     s.progress, s.speed, s.eta, s.message, s.total_tracks, s.is_concatenated,
-    s.warnings
+    s.warnings, s
   );
+  window.updateLinkRow?.(id, s);
 }
 
 async function dismissDl(id, status) {
@@ -1192,6 +1431,28 @@ async function dismissDl(id, status) {
   const el = $(`#dl-${id}`);
   if (el) el.remove();
 }
+
+// Starts a failed download again with the options it had.
+async function retryDl(id) {
+  const btn = $(`#dl-${id} .dl-actions .dl-btn`);
+  if (btn) btn.disabled = true;
+  try {
+    const next = await api('POST', `/api/download/${id}/retry`);
+    $(`#dl-${id}`)?.remove();
+    window.moveLinkRow?.(id, next.download_id);
+    pollDownload(next.download_id, next.title, next.artist);
+    if (next.batch_id) pollBatchSummary(next.batch_id);
+  } catch (err) {
+    toast(err.message, 'error', 6000);
+    if (btn) btn.disabled = false;
+  }
+}
+window.retryDl = retryDl;
+
+document.addEventListener('click', (e) => {
+  const btn = e.target.closest('[data-play]');
+  if (btn) playDownload(btn.dataset.play, btn.dataset.name, Number(btn.dataset.at || 0));
+});
 
 async function toggleTracks(id) {
   const container = $(`#tracks-${id}`);
@@ -1214,6 +1475,7 @@ async function toggleTracks(id) {
         <div class="track-dl-item">
           <span class="track-dl-num">${t.index}</span>
           <span class="track-dl-name">${escHtml(t.stem)}</span>
+          <button class="track-dl-btn" data-play="${id}" data-at="${t.index - 1}" title="Play">▶</button>
           <a href="/api/download/${id}/track/${encodeURIComponent(t.name)}"
              download="${escHtml(t.name)}" class="track-dl-btn">↓</a>
         </div>
@@ -1278,7 +1540,7 @@ async function renderQueue() {
         <div class="dl-header">
           <div>
             <div class="dl-title">${escHtml(item.title || item.url)}</div>
-            <div class="dl-artist">${escHtml(item.artist || '')} · ${item.format?.toUpperCase() || ''}</div>
+            <div class="dl-artist">${escHtml([item.artist, typeLabel(item)].filter(Boolean).join(' · '))}</div>
           </div>
           <span class="dl-status-badge badge-${item.status}">${item.status}</span>
         </div>
@@ -1374,7 +1636,7 @@ function renderHistoryTable(data) {
             <td title="${escHtml(row.title || '')}">
               <div class="h-title-cell">
                 <span class="h-title-text">${escHtml(row.title || '—')}</span>
-                ${row.available ? `<button class="h-dl-btn" onclick="downloadFile('${row.download_id}')" title="Download file">⬇</button>` : ''}
+                ${row.available ? `<button class="h-dl-btn" data-play="${row.download_id}" data-name="${escHtml(row.title || '')}" title="Play">▶</button><button class="h-dl-btn" onclick="downloadFile('${row.download_id}')" title="Download file">⬇</button>` : ''}
               </div>
             </td>
             <td>${escHtml(row.artist || '—')}</td>
@@ -1631,6 +1893,7 @@ $('#btn-cleanup')?.addEventListener('click', async () => {
     );
     const extra = r.orphans_removed
       ? `, ${r.orphans_removed} unrecognised file(s)` : '';
+    loadServerStatus();
     toast(`Freed ${r.freed} — removed ${r.removed} download(s)${extra}`, 'success', 6000);
 
     // Reflect the emptied server in whatever panels are open
@@ -1711,7 +1974,7 @@ function debounce(fn, ms) {
         item.id = `dl-${id}`;
         item.innerHTML = buildDlItem(
           id, s.title || title, s.artist || artist, 'completed', 100, '', '', '',
-          s.total_tracks, s.is_concatenated, s.warnings
+          s.total_tracks, s.is_concatenated, s.warnings, s
         );
         activeList.appendChild(item);
       }

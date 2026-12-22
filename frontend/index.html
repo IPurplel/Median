@@ -60,6 +60,9 @@
         <button class="nav-btn" id="btn-cleanup" title="Free up space now">
           <svg viewBox="0 0 20 20" fill="currentColor"><path fill-rule="evenodd" d="M9 2a1 1 0 00-.894.553L7.382 4H4a1 1 0 000 2v10a2 2 0 002 2h8a2 2 0 002-2V6a1 1 0 100-2h-3.382l-.724-1.447A1 1 0 0011 2H9zM7 8a1 1 0 012 0v6a1 1 0 11-2 0V8zm5-1a1 1 0 00-1 1v6a1 1 0 102 0V8a1 1 0 00-1-1z" clip-rule="evenodd"/></svg>
         </button>
+        <button class="nav-btn" id="btn-notify" title="Notify me when a download finishes" aria-pressed="false">
+          <svg viewBox="0 0 20 20" fill="currentColor"><path d="M10 2a6 6 0 00-6 6v3.586l-.707.707A1 1 0 004 14h12a1 1 0 00.707-1.707L16 11.586V8a6 6 0 00-6-6zM10 18a3 3 0 01-3-3h6a3 3 0 01-3 3z"/></svg>
+        </button>
         <button class="nav-btn" id="btn-help" title="How to use">
           <svg viewBox="0 0 20 20" fill="currentColor"><path fill-rule="evenodd" d="M18 10a8 8 0 11-16 0 8 8 0 0116 0zm-8-3a1 1 0 00-.867.5 1 1 0 11-1.731-1A3 3 0 0113 8a3.001 3.001 0 01-2 2.83V11a1 1 0 11-2 0v-1a1 1 0 011-1 1 1 0 100-2zm0 8a1 1 0 100-2 1 1 0 000 2z" clip-rule="evenodd"/></svg>
         </button>
@@ -104,11 +107,28 @@
         </div>
       </section>
 
+      <!-- SEVERAL LINKS -->
+      <section class="panel-section full-width" id="links-panel">
+        <div class="panel-header collapsed" data-panel="links">
+          <svg viewBox="0 0 20 20" fill="currentColor"><path fill-rule="evenodd" d="M12.586 4.586a2 2 0 112.828 2.828l-3 3a2 2 0 01-2.828 0 1 1 0 00-1.414 1.414 4 4 0 005.656 0l3-3a4 4 0 00-5.656-5.656l-1.5 1.5a1 1 0 101.414 1.414l1.5-1.5zm-5 5a2 2 0 012.828 0 1 1 0 101.414-1.414 4 4 0 00-5.656 0l-3 3a4 4 0 105.656 5.656l1.5-1.5a1 1 0 10-1.414-1.414l-1.5 1.5a2 2 0 11-2.828-2.828l3-3z" clip-rule="evenodd"/></svg>
+          Several links
+          <svg class="chevron" viewBox="0 0 20 20" fill="currentColor"><path fill-rule="evenodd" d="M5.293 7.293a1 1 0 011.414 0L10 10.586l3.293-3.293a1 1 0 111.414 1.414l-4 4a1 1 0 01-1.414 0l-4-4a1 1 0 010-1.414z" clip-rule="evenodd"/></svg>
+        </div>
+        <div class="panel-body" id="links-body">
+          <div class="links-list" id="links-list"></div>
+          <button type="button" class="btn-secondary" id="links-add">+ Add link</button>
+        </div>
+      </section>
+
       <!-- METADATA PANEL (shown after validation) -->
       <section class="meta-section hidden" id="meta-section">
         <div class="meta-card">
           <div class="meta-thumb-zone">
-            <img id="meta-thumbnail" src="" alt="" class="meta-thumb">
+            <button type="button" class="meta-open" id="btn-open-preview" title="View full size"
+                    aria-label="View the picture full size">
+              <img id="meta-thumbnail" src="" alt="" class="meta-thumb">
+              <img id="meta-frame" alt="The picture the video will show" class="meta-frame hidden">
+            </button>
             <div class="meta-platform-badge" id="meta-platform-badge"></div>
           </div>
           <div class="meta-info">
@@ -116,6 +136,25 @@
             <div class="meta-title" id="meta-title"></div>
             <div class="meta-album" id="meta-album"></div>
             <div class="meta-sub" id="meta-sub"></div>
+            <div class="meta-actions">
+              <button type="button" class="link-btn" id="btn-edit" aria-expanded="false" aria-controls="edit-form">Edit names</button>
+              <button type="button" class="link-btn hidden" id="btn-follow">Follow this artist</button>
+            </div>
+            <form class="edit-form hidden" id="edit-form" autocomplete="off">
+              <div class="edit-grid">
+                <label>Band <input type="text" name="artist" maxlength="300"></label>
+                <label id="edit-title-field">Song <input type="text" name="title" maxlength="300"></label>
+                <label>Album <input type="text" name="album" maxlength="300"></label>
+                <label class="edit-year">Year <input type="text" name="year" inputmode="numeric" pattern="\d{4}" maxlength="4" title="Four digits, like 2024"></label>
+              </div>
+              <div class="edit-tracks hidden" id="edit-tracks"></div>
+              <p class="edit-hint">Used in the tags, the file names and description.md.</p>
+              <div class="edit-actions">
+                <button type="submit" class="btn-secondary btn-sm">Save names</button>
+                <button type="button" class="link-btn" id="edit-reset">Use the site’s names</button>
+              </div>
+            </form>
+            <dl class="output-facts hidden" id="output-facts" aria-live="polite"></dl>
             <div class="tracks-head hidden" id="tracks-head">
               <span class="tracks-status" id="tracks-status"></span>
               <button type="button" class="disco-selectall" id="tracks-selectall">
@@ -163,6 +202,10 @@
                 <button class="fmt-pill" data-fmt="webm">WebM</button>
               </div>
             </div>
+            <div class="format-group hidden" id="quality-group">
+              <label class="row-label" for="quality-select">Resolution</label>
+              <select class="bitrate-select" id="quality-select"></select>
+            </div>
             <div class="format-group" id="bitrate-group">
               <label class="row-label">Bitrate</label>
               <select class="bitrate-select" id="bitrate-select">
@@ -183,6 +226,18 @@
               <span class="toggle-text">
                 <strong>Include description.md</strong>
                 <span>— tracklist, source link, tags &amp; credits bundled with the download</span>
+              </span>
+            </label>
+          </div>
+
+          <!-- SKIP ADS (YouTube and Spotify) -->
+          <div class="concat-option hidden" id="skip-option">
+            <label class="toggle-label">
+              <input type="checkbox" id="skip-toggle" class="toggle-input">
+              <span class="toggle-track"></span>
+              <span class="toggle-text">
+                <strong>Cut out ads and talking</strong>
+                <span>— removes sponsor messages, and the parts of a music video that aren’t the song</span>
               </span>
             </label>
           </div>
@@ -290,6 +345,20 @@
                   </div>
                 </div>
               </div>
+              <div class="cover-field cover-background hidden" id="background-field">
+                <label class="row-label">Background</label>
+                <div class="background-row">
+                  <div class="ratio-pills">
+                    <button type="button" class="ratio-pill bg-pill" data-bg="blur">Blurred cover</button>
+                    <button type="button" class="ratio-pill bg-pill" data-bg="color">Color from cover</button>
+                  </div>
+                  <label class="blur-control" id="blur-control">
+                    <span>Blur strength</span>
+                    <input type="range" id="blur-range" min="5" max="100" step="5">
+                    <output id="blur-value" for="blur-range"></output>
+                  </label>
+                </div>
+              </div>
               <div class="cover-preview-row">
                 <button class="btn-secondary" id="btn-cover-preview">Preview</button>
                 <div class="cover-preview-info" id="cover-preview-info"></div>
@@ -299,6 +368,14 @@
               </div>
             </div>
           </div>
+
+          <!-- ALREADY DOWNLOADED -->
+          <div class="before-note hidden" id="before-note" role="status">
+            <span id="before-text"></span>
+            <button type="button" class="dl-btn hidden" id="before-save">Save that file</button>
+          </div>
+
+          <div class="before-note hidden" id="space-note" role="status"></div>
 
           <!-- DOWNLOAD BUTTON -->
           <button class="btn-download" id="btn-download">
@@ -312,6 +389,46 @@
       <section class="active-section hidden" id="active-section">
         <h2 class="section-title">Active Downloads</h2>
         <div class="downloads-list" id="active-downloads-list"></div>
+      </section>
+
+      <!-- STORAGE AND UPDATES -->
+      <section class="server-status hidden" id="server-status">
+        <div class="disk-row">
+          <span id="disk-text"></span>
+          <div class="disk-bar" aria-hidden="true"><i id="disk-fill"></i></div>
+        </div>
+        <div class="before-note hidden" id="disk-warning" role="status">
+          <span>The server is almost out of space. Downloads can fail when it is full.</span>
+          <button type="button" class="dl-btn" id="disk-clean">Free up space</button>
+        </div>
+        <div class="before-note hidden" id="ytdlp-note" role="status">
+          <span id="ytdlp-text"></span>
+          <button type="button" class="dl-btn" id="ytdlp-dismiss">Hide</button>
+        </div>
+        <div class="update-row hidden" id="update-row" role="status">
+          <div class="update-info">
+            <span id="update-text"></span>
+            <details class="hidden" id="update-changes">
+              <summary>What changed</summary>
+              <ul></ul>
+            </details>
+          </div>
+          <button type="button" class="dl-btn" id="update-check">Check for updates</button>
+          <button type="button" class="dl-btn update-go hidden" id="update-go">Update now</button>
+        </div>
+      </section>
+
+      <!-- FOLLOWED ARTISTS -->
+      <section class="panel-section full-width" id="follows-panel">
+        <div class="panel-header collapsed" data-panel="follows">
+          <svg viewBox="0 0 20 20" fill="currentColor"><path d="M9.05 2.93c.3-.92 1.6-.92 1.9 0l1.36 4.18h4.4c.96 0 1.37 1.24.59 1.81l-3.56 2.59 1.36 4.18c.3.92-.76 1.69-1.54 1.12L10 14.22l-3.56 2.59c-.78.57-1.84-.2-1.54-1.12l1.36-4.18L2.7 8.92c-.78-.57-.37-1.81.59-1.81h4.4l1.36-4.18z"/></svg>
+          Followed artists
+          <span class="panel-badge hidden" id="follows-badge"></span>
+          <svg class="chevron" viewBox="0 0 20 20" fill="currentColor"><path fill-rule="evenodd" d="M5.293 7.293a1 1 0 011.414 0L10 10.586l3.293-3.293a1 1 0 111.414 1.414l-4 4a1 1 0 01-1.414 0l-4-4a1 1 0 010-1.414z" clip-rule="evenodd"/></svg>
+        </div>
+        <div class="panel-body" id="follows-body">
+          <div id="follows-list"></div>
+        </div>
       </section>
 
       <!-- QUEUE -->
@@ -366,6 +483,12 @@
     </div><!-- /container -->
   </main>
 
+  <!-- ── FULL-SIZE PREVIEW ── -->
+  <div class="modal-overlay preview-overlay hidden" id="preview-modal" role="dialog" aria-label="Picture preview">
+    <button class="modal-close" id="preview-close" aria-label="Close">✕</button>
+    <img id="preview-full" src="" alt="">
+  </div>
+
   <!-- ── HELP MODAL ── -->
   <div class="modal-overlay hidden" id="help-modal">
     <div class="modal">
@@ -385,7 +508,7 @@
           <div class="step-num">2</div>
           <div class="step-content">
             <strong>Click Validate</strong>
-            <p>Median will check the URL, detect the platform, and fetch the track or album info — title, artist, duration, and artwork.</p>
+            <p>Median will check the URL, detect the platform, and fetch the track or album info — title, artist, duration, and artwork. Have more than one link? Open <em>Several links</em>: each link gets its own row, format and download button.</p>
           </div>
         </div>
         <div class="help-step">
@@ -395,13 +518,16 @@
             <p>Spotify's own audio is copy-protected and <strong>cannot be downloaded</strong> — not by Median, not by anything else. What Median does instead is read the <em>tracklist</em> from your Spotify link (song titles, artists, album, cover art, exact durations), then find each of those recordings on YouTube and download them from there. <strong>Spotify says what the music is; YouTube provides the audio.</strong></p>
             <p>What you get is properly tagged: titles, artists, album, track numbers and the real square Spotify cover, instead of the "Artist - Song (Official Video)" mess a YouTube download normally leaves behind. Paste a track, an album, or a playlist. No Spotify account or API key is needed, and nothing has to be paid for.</p>
             <p>The catch is that matching is a best guess. Median picks the closest result by duration, title and channel — the song's exact length is the strongest clue, so an album version won't be swapped for the radio edit. When it isn't confident, or when a song can't be found on YouTube at all, it says so in a note under the download rather than quietly giving you the wrong take. It's worth a listen to anything flagged. Audio quality is whatever YouTube has, which is generally fine but isn't Spotify's stream.</p>
+            <p><em>Wrong version?</em> on the finished download shows which YouTube video each song came from. Pick another one or paste a link, and only that song is downloaded again. If songs were skipped, <em>Get the missing songs</em> fetches just those.</p>
           </div>
         </div>
         <div class="help-step">
           <div class="step-num">4</div>
           <div class="step-content">
             <strong>Choose your format</strong>
-            <p>Pick <em>Audio Only</em> (MP3 / FLAC / AAC), <em>Video Only</em> (MP4 / MKV / WebM), or <em>Cover + Audio</em> for SoundCloud/Bandcamp/Spotify tracks with artwork embedded as video. In Cover + Audio you can upload your own cover image and choose its aspect ratio, resolution, and output format.</p>
+            <p>Pick <em>Audio Only</em> (MP3 / FLAC / AAC), <em>Video Only</em> (MP4 / MKV / WebM), or <em>Cover + Audio</em> for a video made from the artwork of a SoundCloud, Bandcamp or Spotify track. Real videos download at 1080p unless you pick another resolution. In Cover + Audio you can upload your own cover, choose its ratio and output format, and fill the empty space with the blurred cover or a color from it. The cover is never enlarged past its real size.</p>
+            <p>YouTube videos keep their chapters, and their Arabic and English subtitles when the uploader added them. <em>Cut out ads and talking</em> uses <a href="https://sponsor.ajay.app" target="_blank" rel="noopener">SponsorBlock</a>, a list kept by viewers, so it only works on videos someone has marked.</p>
+            <p>The preview shows the file you will get, and Median remembers your choices for next time. When timed lyrics exist for a song (looked up on <a href="https://lrclib.net" target="_blank" rel="noopener">LRCLIB</a>), its cover video gets a lyrics track you can switch on from the subtitles menu of your player.</p>
             <p>The bitrate list has an <strong>Original (no re-encode)</strong> option. Every one of these sites streams already-compressed audio, so converting it again can only lose a little and make the file bigger — picking a number higher than the source gains you nothing. <em>Original</em> copies the audio across untouched and saves it in whatever format it already was, usually <code>.mp3</code> from Bandcamp or <code>.opus</code> from YouTube. On YouTube that's typically a 4&nbsp;MB file instead of a 10&nbsp;MB one, at better quality. Tags and cover art are still written. Use a fixed bitrate when you specifically need everything to be MP3 — for the merged albums you upload, say.</p>
           </div>
         </div>
@@ -409,6 +535,7 @@
           <div class="step-num">5</div>
           <div class="step-content">
             <strong>Pick the songs you want</strong>
+            <p>Something spelled wrong? <em>Edit names</em> in the preview changes the band, album, year and song names before you download. Your version goes into the tags, the file names and <code>description.md</code>. Leave it closed and nothing changes.</p>
             <p>For an album or playlist, every track is listed with a tick box — untick any song you don't want and it won't be downloaded. <em>Select all</em> / <em>Deselect all</em> is there for quick changes, and the counter above the list shows how many are picked. Leaving everything ticked downloads the whole album as usual. Picked songs keep their original album track numbers in the filename (choose tracks 2, 5 and 6 and you get <em>002</em>, <em>005</em>, <em>006</em>), so they still sort correctly next to the rest of the album.</p>
           </div>
         </div>
@@ -451,7 +578,9 @@
           <div class="step-num">11</div>
           <div class="step-content">
             <strong>History, queue &amp; themes</strong>
-            <p>The <em>History</em> panel lists past downloads — a ⬇ button appears next to a song's name while its file is still on the server, so you can grab it again. The sun/moon button switches dark/light mode, and the palette button next to it cycles through six extra color themes — one click per theme, wrapping back to the original at the end.</p>
+            <p><em>Follow this artist</em> on a Bandcamp preview adds the band to <em>Followed artists</em>. Median looks for new albums every few hours and tells you. Turn on <em>Download new albums</em> for a band and they are also downloaded by themselves, with the choices the form has at that moment, and kept until you delete them.</p>
+            <p>▶ plays a finished download on this page, and an album plays song after song. If the server restarts in the middle of a download, it carries on by itself when it is back.</p>
+            <p>If a download fails, <em>Retry</em> runs it again with the same options. The bell button tells you when a download finishes, even from another tab. The <em>History</em> panel lists past downloads — a ⬇ button appears next to a song's name while its file is still on the server, so you can grab it again. The sun/moon button switches dark/light mode, and the palette button next to it cycles through six extra color themes — one click per theme, wrapping back to the original at the end.</p>
           </div>
         </div>
         <p class="build-info" id="build-info"></p>
@@ -459,11 +588,33 @@
     </div>
   </div>
 
+  <!-- ── PLAYER ── -->
+  <section class="player hidden" id="player" aria-label="Player">
+    <div class="player-inner">
+      <div class="player-head">
+        <button type="button" class="dl-btn" id="player-prev" title="Previous song" aria-label="Previous song">⏮</button>
+        <button type="button" class="dl-btn" id="player-next" title="Next song" aria-label="Next song">⏭</button>
+        <span class="player-title" id="player-title"></span>
+        <span class="player-count" id="player-count"></span>
+        <button type="button" class="dl-btn" id="player-close" aria-label="Close the player">✕</button>
+      </div>
+      <p class="player-error hidden" id="player-error" role="alert"></p>
+      <video id="player-media" controls playsinline preload="metadata"></video>
+    </div>
+  </section>
+
   <!-- ── TOAST ── -->
   <div class="toast-container" id="toasts"></div>
 
   <!-- Scripts -->
   <script src="/components/theme.js"></script>
+  <script src="/components/output.js"></script>
   <script src="/app.js"></script>
+  <script src="/components/links.js"></script>
+  <script src="/components/edit.js"></script>
+  <script src="/components/follows.js"></script>
+  <script src="/components/status.js"></script>
+  <script src="/components/player.js"></script>
+  <script src="/components/versions.js"></script>
 </body>
 </html>

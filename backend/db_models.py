@@ -55,7 +55,10 @@ def init_db():
             include_description INTEGER DEFAULT 0,
             lyrics TEXT,
             batch_id TEXT,
-            collected_at TIMESTAMP
+            collected_at TIMESTAMP,
+            media_info TEXT,
+            youtube_url TEXT,
+            request TEXT
         );
 
         CREATE TABLE IF NOT EXISTS queue (
@@ -105,6 +108,22 @@ def init_db():
             created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
             file_count INTEGER,
             date_range TEXT
+        );
+
+        -- known: album links already seen; fresh: new ones not dismissed yet;
+        -- options: what automatic downloads are made with (all JSON)
+        CREATE TABLE IF NOT EXISTS follows (
+            id TEXT PRIMARY KEY,
+            platform TEXT,
+            artist TEXT,
+            page_url TEXT UNIQUE,
+            auto_download INTEGER DEFAULT 0,
+            options TEXT,
+            known TEXT,
+            fresh TEXT,
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            checked_at TIMESTAMP,
+            error TEXT
         );
 
         CREATE INDEX IF NOT EXISTS idx_downloads_status ON downloads(status);
@@ -161,6 +180,26 @@ def init_db():
     if 'collected_at' not in cols:
         db.execute("ALTER TABLE downloads ADD COLUMN collected_at TIMESTAMP")
 
+    # Migration: what the finished file really holds (JSON: container, size of
+    # the picture, codecs), shown on the finished card
+    if 'media_info' not in cols:
+        db.execute("ALTER TABLE downloads ADD COLUMN media_info TEXT")
+
+    # Migration: the YouTube link a band puts on its Bandcamp page, for
+    # description.md
+    if 'youtube_url' not in cols:
+        db.execute("ALTER TABLE downloads ADD COLUMN youtube_url TEXT")
+
+    # Migration: everything a job was started with (JSON), so a failed one can
+    # be retried as it was. Cleared once the job succeeds.
+    if 'request' not in cols:
+        db.execute("ALTER TABLE downloads ADD COLUMN request TEXT")
+
+    # Migration: which YouTube upload each Spotify song came from, and what else
+    # the search found (JSON), so another version can be picked
+    if 'matches' not in cols:
+        db.execute("ALTER TABLE downloads ADD COLUMN matches TEXT")
+
     # Migration: drop legacy watched_urls table
     db.execute("DROP TABLE IF EXISTS watched_urls")
 
@@ -168,6 +207,10 @@ def init_db():
     # media file itself, never stored in the DB)
     if 'chapter_data' in cols:
         db.execute("ALTER TABLE downloads DROP COLUMN chapter_data")
+
+    interrupted = [r['id'] for r in db.execute(
+        "SELECT id FROM downloads WHERE status IN ('downloading', 'queued') "
+        "ORDER BY created_at")]
 
     # Mark any downloads stuck in 'downloading' or 'queued' from a previous run as errored
     db.execute("""
@@ -177,6 +220,7 @@ def init_db():
 
     db.commit()
     db.close()
+    return interrupted
 
 
 def row_to_dict(row):

@@ -72,7 +72,8 @@ class Settings(BaseSettings):
     # Unused: yt-dlp is updated by rebuilding the image, never inside a running
     # container (CORE-002). Kept so existing .env files still load.
     AUTO_UPDATE_INTERVAL: int = 48
-    DOWNLOAD_CHUNK_SIZE: int = 5
+    # MB. 0 = let yt-dlp use each site's own chunk size (fastest).
+    DOWNLOAD_CHUNK_SIZE: int = 0
     LOG_BACKUP_COUNT: int = 7
     LOG_FORMAT: Literal["text", "json"] = "text"
     COVER_DEFAULT_RATIO: str = "1:1"
@@ -111,6 +112,29 @@ class Settings(BaseSettings):
     # Crossfade ("Merge into single file" blend between adjacent tracks).
     # Crossfade forces a re-encode (incompatible with the -c copy fast path),
     # so the concat timeouts above apply to it too.
+    # Songs downloaded at the same time for one SoundCloud or Bandcamp album.
+    ALBUM_PARALLEL_TRACKS: int = 8
+    # The same for YouTube, also when it supplies a Spotify album.
+    YOUTUBE_PARALLEL_TRACKS: int = 5
+
+    # How often followed artists are checked for new albums.
+    FOLLOW_CHECK_HOURS: int = 6
+
+    # Ask PyPI once a day whether a newer yt-dlp is out.
+    YTDLP_UPDATE_CHECK: bool = True
+
+    # Where the site and the updater beside it leave each other word
+    # (updater/install.sh). No updater, no update button.
+    UPDATER_FOLDER: str = "/app/updater"
+
+    # Subtitles to put inside YouTube videos, when the uploader added them.
+    # Comma-separated language codes; empty turns it off.
+    SUBTITLE_LANGUAGES: str = "ar,en"
+
+    # Look up timed lyrics on lrclib.net for videos made from cover art. Sends
+    # the artist, title, album and length of each song.
+    LYRICS_LOOKUP: bool = True
+
     CROSSFADE_DURATION: float = 2.0          # default overlap seconds
     CROSSFADE_MIN_DURATION: float = 0.5      # UI/clamp floor
     CROSSFADE_MAX_DURATION: float = 12.0     # UI/clamp ceiling

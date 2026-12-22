@@ -51,6 +51,27 @@ def is_valid_uuid(value: str) -> bool:
     return bool(_UUID_RE.match(value))
 
 
+_TRACKING = re.compile(r'^(utm_.*|si|feature|t|start|pp|from|ref|fbclid|igsh|in|index|ab_channel)$', re.I)
+
+
+def link_key(url: str) -> str:
+    """One spelling for every way of writing the same link."""
+    from urllib.parse import parse_qsl, urlencode, urlparse
+    p = urlparse((url or '').strip())
+    host = re.sub(r'^(www|m|music|open)\.', '', p.netloc.lower())
+    path = p.path.rstrip('/')
+    query = {k: v for k, v in parse_qsl(p.query) if not _TRACKING.match(k)}
+    if host == 'youtu.be':
+        return f'youtube.com/watch?v={path.strip("/")}'
+    if host == 'youtube.com':
+        if query.get('v'):
+            # The video is what gets downloaded, also from inside a playlist.
+            return f"youtube.com/watch?v={query['v']}"
+        if path.startswith('/shorts/'):
+            return f"youtube.com/watch?v={path.split('/')[2]}"
+    return f"{host or p.scheme}{path}" + (f'?{urlencode(sorted(query.items()))}' if query else '')
+
+
 def detect_platform(url: str) -> Optional[str]:
     if not url:
         return None

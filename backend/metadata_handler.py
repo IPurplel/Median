@@ -2,6 +2,7 @@ import asyncio
 import json
 import re
 from typing import Optional, Dict, Any
+from yt_dlp.utils import FormatSorter
 from backend.utils.cache_manager import metadata_cache
 from backend.utils.validators import detect_platform, is_playlist_url
 from backend.logger import app_logger
@@ -58,6 +59,21 @@ async def _do_extract(url: str) -> Dict[str, Any]:
         # queue match each track to a YouTube upload at download time.
         if platform == 'spotify':
             metadata = await loop.run_in_executor(None, _extract_spotify, url)
+            metadata_cache.set(url, metadata)
+            return metadata
+
+        # A band's front page isn't one release, and reading all of them takes
+        # minutes. Its first album opens, with the others listed beside it.
+        if platform == 'bandcamp' and not re.search(r'/(?:album|track)/', url):
+            from backend.discography import resolve_discography
+            albums = (await resolve_discography(url)).get('albums')
+            if not albums:
+                return {"error": "No albums were found on this page. Paste the "
+                                 "link of one album or song instead."}
+            first = await _do_extract(albums[0]['url'])
+            if 'error' in first:
+                return first
+            metadata = {**first, 'use_url': albums[0]['url']}
             metadata_cache.set(url, metadata)
             return metadata
 
@@ -177,6 +193,8 @@ async def _do_extract(url: str) -> Dict[str, Any]:
             if not info:
                 return {"error": "No metadata found"}
             metadata = _parse_metadata_single(info, url)
+            metadata['outputs'] = await loop.run_in_executor(
+                None, _predict_outputs, info)
 
         metadata_cache.set(url, metadata)
         return metadata
@@ -423,6 +441,79 @@ def _best_thumbnail(info: dict) -> str:
             return upgrade_thumbnail_url(best.get('url') or '')
 
     return upgrade_thumbnail_url(info.get('thumbnail') or '')
+
+
+def _nearest_height(fmt: dict) -> int:
+    """The name a format's size goes by: 1920x800 is still 1080p."""
+    w, h = fmt.get('width') or 0, fmt.get('height') or 0
+    if not w or not h or (fmt.get('vcodec') or 'none') == 'none':
+        return 0
+    named = max(min(w, h), max(w, h) * 9 / 16)
+    return next((t for t in (4320, 2160, 1440, 1080, 720, 480, 360) if named >= t * 0.95), 0)
+
+
+def _predict_outputs(info: dict) -> dict:
+    """What each choice would download, for the preview before downloading.
+
+    Asks yt-dlp's own selector with the options the download will use, so the
+    preview can't promise something else. Keyed by '<type>:<format>'.
+    """
+    from backend.utils.ydl_opts_builder import VIDEO_HEIGHTS, get_ydl_opts
+
+    formats = [f for f in (info.get('formats') or []) if f]
+    if not formats:
+        return {}
+    has_video = any((f.get('vcodec') or 'none') != 'none' for f in formats)
+    choices = [('audio', 'mp3', ''), ('cover_audio', 'mp4', ''),
+               ('cover_audio', 'mkv', ''), ('cover_audio', 'webm', '')]
+    if has_video:
+        # Only resolutions this video really has.
+        heights = {_nearest_height(f) for f in formats} & set(VIDEO_HEIGHTS)
+        choices += [('video', fmt, str(h)) for fmt in ('mp4', 'mkv', 'webm')
+                    for h in sorted(heights, reverse=True)]
+    ctx = {
+        'formats': formats,
+        'has_merged_format': any(
+            'none' not in (f.get('acodec'), f.get('vcodec')) for f in formats),
+        'incomplete_formats': (
+            all(f.get('vcodec') == 'none' for f in formats)
+            or all(f.get('acodec') == 'none' for f in formats)),
+    }
+    duration = info.get('duration') or 0
+    out = {}
+    with new_ydl({'quiet': True, 'no_warnings': True}) as ydl:
+        for kind, fmt, height in choices:
+            try:
+                opts = get_ydl_opts(kind, fmt, '', 'x', quality=height)
+                ydl.params['format_sort'] = opts.get('format_sort') or []
+                ctx['formats'] = sorted(
+                    formats, key=FormatSorter(ydl, []).calculate_preference)
+                picked = next(iter(ydl.build_format_selector(opts['format'])(ctx)), None)
+            except Exception as e:
+                app_logger.debug(f"Format preview failed for {kind}/{fmt}: {e}")
+                continue
+            if not picked:
+                continue
+            parts = picked.get('requested_formats') or [picked]
+            size = 0
+            for part in parts:
+                rate = part.get('tbr') or part.get('abr') or 0
+                part_size = (part.get('filesize') or part.get('filesize_approx')
+                             or rate * 1000 / 8 * duration)
+                if not part_size:
+                    size = 0
+                    break
+                size += part_size
+            audio = next((p for p in parts if (p.get('acodec') or '') != 'none'), {})
+            entry = {'size': int(size),
+                     'acodec': (audio.get('acodec') or '').split('.')[0],
+                     'abr': round(audio.get('abr') or 0)}
+            if kind == 'video':
+                entry.update(width=picked.get('width'), height=picked.get('height'),
+                             fps=picked.get('fps'),
+                             vcodec=(picked.get('vcodec') or '').split('.')[0])
+            out[f'{kind}:{fmt}:{height}' if height else f'{kind}:{fmt}'] = entry
+    return out
 
 
 def _get_available_formats(info: dict) -> list:

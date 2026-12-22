@@ -295,3 +295,59 @@ def test_match_all_reports_probe_failures_separately(monkeypatch):
     result = asyncio.run(yt_match.match_all(tracks, failures=failures))
     assert result == [None, None]
     assert [t['title'] for t, _ in failures] == ['Broken']
+
+
+# ── names as people really write them ────────────────────────────────────────
+
+@pytest.mark.parametrize('title,artist,found', [
+    ('أنا وليلى', 'كاظم الساهر', 'كاظم الساهر - انا وليلي'),
+    ('Déjà Vu', 'Beyoncé', 'Beyonce - Deja Vu'),
+    ('夜に駆ける', 'YOASOBI', 'YOASOBI「夜に駆ける」Official Music Video'),
+    ('사랑', '김', '김 - 사랑'),
+    ("Don't Stop - 2011 Remaster", 'Band', 'Band - Dont Stop'),
+    ('One Song (feat. Someone Else)', 'Band', 'Band - One Song'),
+])
+def test_accents_scripts_and_labels_do_not_hide_a_match(title, artist, found):
+    right = score_candidate(_c(found, 200, 'x'), title, artist, 200)
+    wrong = score_candidate(_c('Another Thing', 200, 'x'), title, artist, 200)
+    assert right >= 0.9 and wrong < CONFIDENT
+
+
+def test_rendition_words_count_only_as_whole_words():
+    assert score_candidate(_c('Alive', 200, 'Band'), 'Alive', 'Band', 200) >= 0.95
+    assert score_candidate(_c('Band - Discover', 200, 'x'), 'Discover Me', 'Band', 200) >= CONFIDENT
+
+
+def test_a_live_take_is_not_answered_with_the_studio_one():
+    studio = score_candidate(_c('Band - Song', 200, 'x'), 'Song - Live', 'Band', 200)
+    live = score_candidate(_c('Band - Song (Live)', 200, 'x'), 'Song - Live', 'Band', 200)
+    assert live > studio + 0.2
+
+
+def test_a_weak_search_is_followed_by_one_for_the_label_upload(monkeypatch):
+    asked = []
+
+    def search(query, n):
+        asked.append(query)
+        if query.endswith('topic'):
+            return [_c('Song', 200, 'Band - Topic', 'https://youtu.be/topic')]
+        return [_c('Something else', 90, 'x', 'https://youtu.be/no')]
+    monkeypatch.setattr(yt_match, '_search', search)
+    monkeypatch.setattr(yt_match, '_check_availability', _verdicts(lambda url: True))
+    match = yt_match.match_track_sync('Song', 'Band', 200)
+    assert match.url == 'https://youtu.be/topic' and len(asked) == 2
+    assert match.options[0] == {'url': 'https://youtu.be/topic', 'title': 'Song',
+                                'channel': 'Band - Topic', 'duration': 200}
+
+
+@pytest.mark.parametrize('other', ['Band - Song (Someone Remixes)', 'Band - Song covered by Foo',
+                                   'Band - Song (Remixed)'])
+def test_inflected_rendition_words_count_too(other):
+    assert score_candidate(_c(other, 200, 'x'), 'Song', 'Band', 200) < 0.8
+
+
+def test_the_version_with_the_guest_wins_over_the_solo_one():
+    title = 'Levitating (feat. DaBaby)'
+    solo = score_candidate(_c('Levitating', 203, 'Dua Lipa - Topic'), title, 'Dua Lipa', 203)
+    both = score_candidate(_c('Levitating (feat. DaBaby)', 203, 'Dua Lipa - Topic'), title, 'Dua Lipa', 203)
+    assert CONFIDENT < solo < both

@@ -132,7 +132,7 @@ def format_duration(seconds) -> str:
 
 
 MEDIA_EXTENSIONS = (
-    'mp3', 'flac', 'm4a', 'aac', 'ogg', 'opus', 'wav',
+    'mp3', 'flac', 'm4a', 'aac', 'ogg', 'opus', 'wav', 'aiff', 'aif',
     'webm', 'mp4', 'mkv',
 )
 

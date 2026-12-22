@@ -293,7 +293,7 @@ def test_same_second_backups_do_not_share_a_path(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize('dtype,fmt', [
     ('audio', 'mp4'), ('audio', 'webm'), ('video', 'mp3'), ('video', 'flac'),
-    ('cover_audio', 'mp4'),
+    ('cover_audio', 'flac'),
 ])
 def test_incompatible_type_and_format_are_rejected(dtype, fmt):
     from pydantic import ValidationError
@@ -306,7 +306,7 @@ def test_incompatible_type_and_format_are_rejected(dtype, fmt):
 @pytest.mark.parametrize('dtype,fmt', [
     ('audio', 'mp3'), ('audio', 'flac'), ('audio', 'aac'),
     ('video', 'mp4'), ('video', 'mkv'), ('video', 'webm'),
-    ('cover_audio', 'mp3'),
+    ('cover_audio', 'mp3'), ('cover_audio', 'mp4'), ('cover_audio', 'webm'),
 ])
 def test_compatible_type_and_format_are_accepted(dtype, fmt):
     from backend.app import DownloadRequest
@@ -668,6 +668,7 @@ def _separate_album(tmp_path, monkeypatch, download_id):
 
 
 def test_one_bad_playlist_entry_no_longer_fails_the_album(tmp_path, monkeypatch):
+    monkeypatch.setattr(downloader.settings, 'YOUTUBE_PARALLEL_TRACKS', 1)
     _OneBadEntryYDL.succeed = True
     run, warnings = _separate_album(tmp_path, monkeypatch, 'be020')
     try:
@@ -1234,6 +1235,7 @@ def test_be039_fetch_does_not_retry_a_bot_check(tmp_path, monkeypatch):
 
 
 def test_be039_album_keeps_done_tracks_and_skips_the_rest(tmp_path, monkeypatch):
+    monkeypatch.setattr(downloader.settings, 'YOUTUBE_PARALLEL_TRACKS', 1)
     import yt_dlp
     monkeypatch.setattr(yt_dlp, 'YoutubeDL', _BotAfterFirstYDL)
     monkeypatch.setattr(downloader.settings, 'YTDLP_COOKIES_FILE', '')
