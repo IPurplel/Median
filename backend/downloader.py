@@ -531,7 +531,11 @@ async def download_single(
         )
 
         if ok:
-            _embed_mp4_cover(video_output, cover_file, _album_meta(metadata, title, artist))
+            _embed_mp4_cover(video_output, cover_file, {
+                **_album_meta(metadata, title, artist),
+                'track': metadata.get('track_number') or 0,
+                'track_total': metadata.get('album_track_count') or 0,
+            })
 
         # Don't delete an uploaded cover — it may be re-used; only delete yt-dlp
         # temp files and URL-fetched fallback covers (which have the temp_template stem).
