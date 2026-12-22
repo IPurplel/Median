@@ -115,7 +115,7 @@ class Settings(BaseSettings):
     # Songs downloaded at the same time for one SoundCloud or Bandcamp album.
     ALBUM_PARALLEL_TRACKS: int = 8
     # The same for YouTube, also when it supplies a Spotify album.
-    YOUTUBE_PARALLEL_TRACKS: int = 3
+    YOUTUBE_PARALLEL_TRACKS: int = 5
 
     # How often followed artists are checked for new albums.
     FOLLOW_CHECK_HOURS: int = 6

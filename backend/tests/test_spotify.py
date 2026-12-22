@@ -224,6 +224,39 @@ def test_album_release_date_is_borrowed_from_its_first_track(monkeypatch):
     assert meta['release_date'] == '19871112'
 
 
+SONG_ID = '3ctALmweZBapfBdFiIVpji'
+OTHER_ALBUM = 'O' * 22
+RIGHT_ALBUM = '4m2880jivSbbyEGAKfITCa'
+
+
+def _single_song(monkeypatch, page):
+    other = dict(ALBUM, name='Another release', trackList=ALBUM['trackList'][:1])
+    entities = {SONG_ID: TRACK, OTHER_ALBUM: other, RIGHT_ALBUM: ALBUM}
+    monkeypatch.setattr(spotify, 'fetch_entity', lambda kind, sid: entities[sid])
+    monkeypatch.setattr(spotify, '_fetch', page)
+    return spotify.fetch_metadata(f'https://open.spotify.com/track/{SONG_ID}')
+
+
+def test_a_single_song_gets_its_album_and_place(monkeypatch):
+    """Only an album that really holds the song is used; the page links to others."""
+    meta = _single_song(monkeypatch, lambda *a, **k: (
+        f'<a href="/album/{OTHER_ALBUM}"></a>'
+        f'<meta name="music:album" content="https://open.spotify.com/album/{RIGHT_ALBUM}">'))
+    assert meta['album'] == 'Random Access Memories'
+    assert (meta['track_number'], meta['album_track_count']) == (2, 3)
+
+
+def test_a_single_song_still_works_without_its_album(monkeypatch):
+    def refuse(*a, **k):
+        raise OSError('refused')
+
+    for page in (refuse, lambda *a, **k: f'<a href="/album/{OTHER_ALBUM}"></a>'):
+        meta = _single_song(monkeypatch, page)
+        assert meta['title'] == 'Never Gonna Give You Up'
+        assert meta['album'] == ''
+        assert 'track_number' not in meta
+
+
 # ── discography, via MusicBrainz ─────────────────────────────────────────────
 
 def test_release_group_urls_round_trip():

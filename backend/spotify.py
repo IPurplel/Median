@@ -51,6 +51,10 @@ _URI_RE = re.compile(
     r'^spotify:(track|album|playlist|artist):([A-Za-z0-9]{22})$', re.IGNORECASE
 )
 
+# A song's album as its public page names it: a link or a spotify: address.
+_ALBUM_LINK_RE = re.compile(r'(?:/|spotify:)album[/:]([A-Za-z0-9]{22})')
+_ALBUM_TRIES = 2
+
 _UA = (
     'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 '
     '(KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36'
@@ -339,7 +343,38 @@ def fetch_metadata(url: str) -> dict:
         # A playlist spans many releases, so a single "album year" would be
         # meaningless there — only real albums get this.
         _enrich_album_date(meta)
+    elif kind == 'track':
+        _add_song_album(meta, spotify_id)
     return meta
+
+
+def _add_song_album(meta: dict, song_id: str) -> None:
+    """Fill in the album a single song belongs to, and its place on it.
+
+    The embed page of a song never names its album, but the song's public page
+    links to it. That page also links to other releases, so an album is only
+    used once its own track list has been seen to hold this song. The song is
+    saved without an album when none does.
+    """
+    try:
+        page = _fetch(canonical_url('track', song_id), timeout=8)
+    except Exception as e:
+        app_logger.debug(f"Song page lookup failed: {e}")
+        return
+    album_ids = list(dict.fromkeys(_ALBUM_LINK_RE.findall(page)))
+    for album_id in album_ids[:_ALBUM_TRIES]:
+        try:
+            album = fetch_entity('album', album_id)
+        except Exception as e:
+            app_logger.debug(f"Album lookup failed: {e}")
+            continue
+        songs = _tracks(album, '')
+        for song in songs:
+            if song['spotify_uri'] == f'spotify:track:{song_id}':
+                meta['album'] = _clean_text(album.get('name'))
+                meta['track_number'] = song['index']
+                meta['album_track_count'] = len(songs)
+                return
 
 
 def artist_name(spotify_id: str) -> str:

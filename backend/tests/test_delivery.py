@@ -119,7 +119,7 @@ def test_blur_strength_changes_the_render_and_its_cache_key(tmp_path):
 
 def test_how_many_songs_download_side_by_side():
     assert _parallel_tracks('soundcloud') == _parallel_tracks('bandcamp') == 8
-    assert _parallel_tracks('youtube') == _parallel_tracks('spotify') == 3
+    assert _parallel_tracks('youtube') == _parallel_tracks('spotify') == 5
 
 
 class _FakeYDL:
@@ -285,3 +285,28 @@ def test_cancelled_file_with_brackets_is_removed(tmp_path):
     f.write_bytes(b'x')
     d.remove_temp_entries([('stem', str(f))])
     assert not f.exists()
+
+
+def test_a_spotify_cover_wins_over_the_video_frame(tmp_path, monkeypatch):
+    """The sound comes from YouTube, so the picture beside it is a video frame."""
+    import asyncio
+    from backend import downloader as dl
+
+    frame = tmp_path / 'frame.jpg'
+    frame.write_bytes(b'frame')
+    release = tmp_path / 'release.jpg'
+
+    async def fetch(url, path):
+        if url == 'gone':
+            return None
+        release.write_bytes(b'release')
+        return str(release)
+
+    monkeypatch.setattr(dl, 'download_cover_image', fetch)
+
+    def pick(url, **kw):
+        return asyncio.run(dl._resolve_cover_file(None, [str(frame)], url, str(release), **kw))
+
+    assert pick('https://cover', release_first=True) == str(release)
+    assert pick('gone', release_first=True) == str(frame)
+    assert pick('https://cover') == str(frame)

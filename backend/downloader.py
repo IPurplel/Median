@@ -286,11 +286,16 @@ async def _resolve_cover_file(
     thumbnail_url: str,
     fallback_path: str,
     require_uploaded: bool = False,
+    release_first: bool = False,
 ) -> Optional[str]:
     """Resolve the cover image for a cover+audio merge.
 
     Priority: user-uploaded cover (by cover_id) → local candidate files
     (yt-dlp-downloaded thumbnails) → download from the metadata thumbnail URL.
+
+    `release_first` swaps the last two. A Spotify song's sound comes from a
+    YouTube upload, so the picture beside it is a video frame, while the
+    metadata names the release's own cover.
     """
     if cover_id:
         matches = list(CUSTOM_COVER_DIR.glob(f"{cover_id}.*"))
@@ -301,6 +306,12 @@ async def _resolve_cover_file(
             raise RuntimeError(
                 f"Uploaded cover image not found (id={cover_id}). Re-upload and try again."
             )
+
+    if release_first and thumbnail_url:
+        result = await download_cover_image(thumbnail_url, fallback_path)
+        if result and os.path.exists(result):
+            return result
+        thumbnail_url = ''   # just tried
 
     for candidate in local_candidates:
         if candidate and os.path.exists(candidate) and os.path.getsize(candidate) > 0:
@@ -471,6 +482,7 @@ async def download_single(
         cover_file = await _resolve_cover_file(
             cover_id, local_candidates, metadata.get('thumbnail', ''),
             temp_template + '_cover.jpg', require_uploaded=True,
+            release_first=metadata.get('platform') == 'spotify',
         )
 
         if not cover_file or not os.path.exists(cover_file):
@@ -577,8 +589,18 @@ async def download_single(
         am = _album_meta(metadata, title, artist)
         # A matched source carries the track number it had on *its own* upload,
         # which has nothing to do with the song being saved here.
-        write_tags(final_path, **am,
-                   clear_track=metadata.get('platform') == 'spotify')
+        from_spotify = metadata.get('platform') == 'spotify'
+        spotify_cover = None
+        if from_spotify and download_type == 'audio':
+            spotify_cover = await _resolve_cover_file(
+                None, [], metadata.get('thumbnail', ''), temp_template + '_cover.jpg',
+            )
+        write_tags(final_path, **am, cover_path=spotify_cover,
+                   track=metadata.get('track_number') or 0,
+                   track_total=metadata.get('album_track_count') or 0,
+                   clear_track=from_spotify)
+        if spotify_cover:
+            Path(spotify_cover).unlink(missing_ok=True)
 
         if download_type == 'video' and ext == 'webm':
             await _warn(progress_callback, _WEBM_COVER_NOTE)
@@ -1170,6 +1192,7 @@ async def download_playlist(
                 cover_file = await _resolve_cover_file(
                     cover_id, downloaded_covers, metadata.get('thumbnail', ''),
                     str(temp_dir / 'album_cover.jpg'),
+                    release_first=metadata.get('platform') == 'spotify',
                 )
                 if not cover_file:
                     raise RuntimeError(NO_COVER)
@@ -1210,6 +1233,7 @@ async def download_playlist(
                     merged_cover = await _resolve_cover_file(
                         None, downloaded_covers, metadata.get('thumbnail', ''),
                         str(temp_dir / 'album_cover.jpg'),
+                        release_first=metadata.get('platform') == 'spotify',
                     )
                 if out_ext == '.mkv':
                     if merged_cover:
@@ -1404,6 +1428,7 @@ async def download_playlist(
                  if f.suffix.lower() in IMAGE_EXTS],
                 metadata.get('thumbnail', ''),
                 str(album_folder / '_album_cover.jpg'),
+                release_first=metadata.get('platform') == 'spotify',
             )
             if audio_files and not cover_path:
                 raise RuntimeError(NO_COVER)
