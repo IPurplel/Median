@@ -1584,9 +1584,14 @@ async def download_playlist(
                     for audio_file in album_folder.iterdir():
                         if audio_file.is_file() and audio_file.suffix.lower() in AUDIO_TAG_EXTS:
                             # Leave title and artist alone — yt-dlp populated them
-                            # per-track. We just fill in the missing album-level fields.
+                            # per-track. We just fill in the missing album-level fields
+                            # and the place on the album, which YouTube doesn't give.
+                            number = audio_file.stem.partition(' - ')[0]
                             write_tags(
                                 str(audio_file),
+                                track=int(number) if number.isdigit() else 0,
+                                track_total=int(
+                                    metadata.get('album_track_count') or track_count or 0),
                                 album=album,
                                 year=metadata.get('year', '') or '',
                                 genre=metadata.get('genre', '') or '',

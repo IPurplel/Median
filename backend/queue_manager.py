@@ -213,6 +213,23 @@ def update_download_status(
         })
 
 
+def _record_progress(download_id: str, progress: float, speed: str, eta: str):
+    """Store how far a running job is.
+
+    Reports from download threads can arrive after the job has ended, so only a
+    row that still says it is downloading is touched.
+    """
+    db = get_db()
+    try:
+        db.execute(
+            "UPDATE downloads SET progress = ?, speed = ?, eta = ? "
+            "WHERE id = ? AND status = 'downloading'",
+            (progress, speed, eta, download_id))
+        db.commit()
+    finally:
+        db.close()
+
+
 def update_download_metadata(download_id: str, metadata: dict):
     """Rewrite a queued row's descriptive columns once real metadata arrives.
 
@@ -527,7 +544,7 @@ async def _run_download(download_id: str, download_params: dict):
         state = download_states[download_id]
         if warning:
             state.setdefault('warnings', []).append(warning)
-        if pct is None:
+        if pct is None or state['status'] != 'downloading':
             return
         state['progress'] = pct
         state['message'] = message
@@ -541,19 +558,8 @@ async def _run_download(download_id: str, download_params: dict):
         last = state.get('_last_db_pct', -1)
         if pct - last >= 5:
             state['_last_db_pct'] = pct
-            # Skip DB write if task was already cancelled/cleaned externally
-            db_chk = get_db()
-            try:
-                row = db_chk.execute(
-                    "SELECT status FROM downloads WHERE id = ?", (download_id,)
-                ).fetchone()
-                if row and row['status'] in ('cancelled', 'cleaned', 'error'):
-                    return
-            finally:
-                db_chk.close()
-            loop = asyncio.get_running_loop()
-            await loop.run_in_executor(
-                None, update_download_status, download_id, 'downloading', pct,
+            await asyncio.get_running_loop().run_in_executor(
+                None, _record_progress, download_id, pct,
                 state.get('speed', ''), state.get('eta', ''),
             )
         app_logger.debug(f"[{download_id[:8]}] {pct:.0f}% - {message}")

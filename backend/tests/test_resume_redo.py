@@ -247,3 +247,16 @@ def test_a_retry_leaves_a_finished_album_of_the_same_name_alone(server, monkeypa
     # And a folder never consumes itself.
     downloader._bring_finished_songs(fine, fine, [], check=True)
     assert fine.is_dir()
+
+
+def test_a_late_progress_report_does_not_reopen_a_finished_job(server, monkeypatch):
+    """Threads report through the event loop, so one can come in after the end."""
+    _matches(monkeypatch, {'S1': Match('u1', 0.9), 'S2': Match('u2', 0.9)})
+
+    async def run():
+        download_id = await qm.enqueue_download(_params())
+        await _finish(download_id)
+        qm._record_progress(download_id, 40, '1MB/s', '9s')
+        return _row(download_id)
+    row = asyncio.run(run())
+    assert (row['status'], row['progress'], row['speed']) == ('completed', 100, '')
