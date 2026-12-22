@@ -59,7 +59,9 @@ def test_encoder_flac_ignores_bitrate():
 
 
 def test_encoder_aac_keeps_k_suffix():
-    assert _audio_encoder_args('.m4a', '256k') == ['-c:a', 'aac', '-b:a', '256k']
+    assert _audio_encoder_args('.m4a', '256k') == [
+        '-c:a', 'aac', '-aac_coder', 'fast', '-aac_is', '0', '-aac_pns', '0',
+        '-aac_ms', '0', '-b:a', '256k']
 
 
 def test_encoder_webm_uses_opus():

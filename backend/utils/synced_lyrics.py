@@ -10,10 +10,12 @@ import os
 import re
 import struct
 import subprocess
+import threading
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Callable, List, Optional, Tuple
 
@@ -26,6 +28,7 @@ _USER_AGENT = 'self-hosted-media-downloader/2.0'
 # The lyrics are only in time with the song if it is the same recording.
 _MAX_LENGTH_GAP = 2.0
 _PAUSE = 0.25   # LRCLIB asks for a short delay between requests
+_LOOKUPS_AT_ONCE = 3
 
 _STAMP_RE = re.compile(r'\[(\d+):(\d{1,2})(?:[.:](\d{1,3}))?\]')
 # How long a line stays up when nothing says it ended.
@@ -242,47 +245,68 @@ def _songs_of(metadata: dict) -> List[dict]:
     ][:MAX_LYRICS_TRACKS]
 
 
+def look_up_songs(metadata: dict, cancelled: Callable[[], bool] = lambda: False) -> List[dict]:
+    """The songs of a download, each with 'plain' and 'synced' from LRCLIB.
+
+    Blocking. Needs only the names, so it can run while the songs download.
+    """
+    songs = _songs_of(metadata)
+    paused = threading.Event()
+
+    def look_up(song: dict):
+        song.update(plain='', synced='')
+        if paused.is_set() or cancelled():
+            return
+        try:
+            song.update(lookup(song['artist'], song['title'], song['album'],
+                               float(song['duration'] or 0)))
+            time.sleep(_PAUSE)
+        except LookupPaused as e:
+            if not paused.is_set():
+                app_logger.warning(f"No timed lyrics for the rest: LRCLIB {e}")
+            paused.set()
+        except Exception as e:
+            app_logger.debug(f"Lyrics lookup failed for {song['title']}: {e}")
+
+    if not settings.LYRICS_LOOKUP:
+        paused.set()
+    with ThreadPoolExecutor(max_workers=_LOOKUPS_AT_ONCE) as pool:
+        list(pool.map(look_up, songs))
+    return songs
+
+
 def add_lyrics_to_download(path: str, metadata: dict, known: Optional[list] = None,
-                           cancelled: Callable[[], bool] = lambda: False) -> int:
-    """Look up and embed lyrics for a finished video or a folder of them.
+                           cancelled: Callable[[], bool] = lambda: False,
+                           songs: Optional[List[dict]] = None) -> int:
+    """Embed lyrics in a finished video or a folder of them.
 
     `known` is the text already read from Bandcamp ([{'title', 'lyrics'}]). It
-    is the band's own, so it wins over LRCLIB's for the saved text.
+    is the band's own, so it wins over LRCLIB's for the saved text. `songs` is
+    what look_up_songs() found; without it the lookup happens here.
     Returns how many files got lyrics. Blocking.
     """
     target = Path(path)
-    songs = _songs_of(metadata)
+    if songs is None:
+        songs = look_up_songs(metadata, cancelled)
+    if cancelled():
+        return 0
     own = {(e.get('title') or '').strip().lower(): (e.get('lyrics') or '').strip()
            for e in (known or [])}
-
-    lookup_on = settings.LYRICS_LOOKUP
     for song in songs:
-        if cancelled():
-            return 0
-        found = {'plain': '', 'synced': ''}
-        if lookup_on:
-            try:
-                found = lookup(song['artist'], song['title'], song['album'],
-                               float(song['duration'] or 0))
-                time.sleep(_PAUSE)
-            except LookupPaused as e:
-                app_logger.warning(f"No timed lyrics for the rest: LRCLIB {e}")
-                lookup_on = False
-            except Exception as e:
-                app_logger.debug(f"Lyrics lookup failed for {song['title']}: {e}")
-        song['synced'] = found['synced']
-        song['plain'] = own.get(song['title'].strip().lower()) or found['plain']
+        song['plain'] = own.get(song['title'].strip().lower()) or song['plain']
 
     if target.is_dir():
-        done = 0
         by_number = {s['number']: s for s in songs}
-        for f in sorted(target.iterdir()):
+
+        def add(f: Path) -> bool:
             number = f.stem.partition(' - ')[0]
             song = by_number.get(int(number)) if number.isdigit() else None
-            if song and f.suffix.lower() in _SUBTITLE_CODEC:
-                srt = to_srt([(0, song['duration'], song['synced'])])
-                done += add_to_video(str(f), srt, song['plain'], cancelled)
-        return done
+            if not song or f.suffix.lower() not in _SUBTITLE_CODEC:
+                return False
+            srt = to_srt([(0, song['duration'], song['synced'])])
+            return add_to_video(str(f), srt, song['plain'], cancelled)
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            return sum(pool.map(add, sorted(target.iterdir())))
 
     if not metadata.get('is_playlist'):
         song = songs[0]

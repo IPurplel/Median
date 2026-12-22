@@ -119,6 +119,7 @@ def test_only_the_missing_song_is_fetched_later(server, monkeypatch):
 
 
 def test_a_restart_carries_on_where_the_album_stopped(server, monkeypatch):
+    monkeypatch.setattr(qm, 'active_downloads', {})   # none from other tests' loops
     _matches(monkeypatch, {'S1': Match('u1', 0.9), 'S2': Match('u2', 0.9)})
     root = Path(settings.UPLOAD_FOLDER)
 

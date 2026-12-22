@@ -5,6 +5,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Dict, Optional, Any
 from backend.db_models import get_db, row_to_dict
+from backend.utils.site_reads import forget_reads
 from backend.utils.ydl_opts_builder import explain_ydl_error, is_bot_check
 from backend.downloader import (
     download_single, download_playlist, verify_delivery, NOT_A_VIDEO,
@@ -447,6 +448,36 @@ def _remember_in_request(download_id: str, key: str, value):
         db.close()
 
 
+async def _find_words(download_id: str, metadata: dict, download_type: str) -> tuple:
+    """(Bandcamp's lyrics, the band's YouTube link, timed lyrics per song).
+
+    Runs beside the download, which doesn't wait for it until the end. Nothing
+    here can fail the job.
+    """
+    from backend.utils.lyrics_fetcher import fetch_bandcamp_lyrics, fetch_bandcamp_youtube
+    from backend.utils.synced_lyrics import look_up_songs
+
+    loop = asyncio.get_running_loop()
+    cancelled = _cancel_event(download_id)
+
+    async def run(wanted, empty, look, *args):
+        if not wanted:
+            return empty
+        try:
+            return await loop.run_in_executor(None, look, *args)
+        except Exception as e:
+            app_logger.warning(f"Lyrics fetch failed (non-fatal): {e}")
+            return empty
+
+    bandcamp = metadata.get('platform') == 'bandcamp'
+    return await asyncio.gather(
+        run(bandcamp, None, fetch_bandcamp_lyrics, metadata),
+        run(bandcamp, '', fetch_bandcamp_youtube, metadata),
+        run(download_type == 'cover_audio', None, look_up_songs, metadata,
+            lambda: bool(cancelled and cancelled.is_set())),
+    )
+
+
 async def _run_download(download_id: str, download_params: dict):
     url = download_params['url']
     download_type = download_params['download_type']
@@ -462,6 +493,7 @@ async def _run_download(download_id: str, download_params: dict):
     selected_indices = download_params.get('selected_indices')
     edits = download_params.get('edits')
     skip_segments = bool(download_params.get('skip_segments'))
+    finding_words = None
     # The folder a restart left behind. Used once, because its name can belong
     # to another download as soon as it is gone.
     left_behind = [download_params.pop('partial_folder', None) or '']
@@ -557,6 +589,8 @@ async def _run_download(download_id: str, download_params: dict):
         # After matching, which has to search for the names the site gave.
         metadata = apply_edits(metadata, edits)
         is_playlist = metadata.get('is_playlist', False)
+        finding_words = asyncio.create_task(
+            _find_words(download_id, metadata, download_type))
 
         async def _attempt():
             if is_playlist:
@@ -633,6 +667,7 @@ async def _run_download(download_id: str, download_params: dict):
                 'message': 'Retrying after a failed attempt...',
                 '_last_db_pct': -1,
             })
+            forget_reads()
             await asyncio.sleep(2)
             result = await _attempt()
             media_info = await _verify(result)
@@ -642,23 +677,7 @@ async def _run_download(download_id: str, download_params: dict):
             _register_temp(download_id, 'stem', result['file_path'])
         cancelled = _cancel_event(download_id)
 
-        # Bandcamp publishes lyrics on each track page, and bands link their
-        # YouTube channel there — fetch both for the description.md. Non-fatal,
-        # and only after the download itself.
-        lyrics = None
-        youtube_url = ''
-        if metadata.get('platform') == 'bandcamp':
-            try:
-                from backend.utils.lyrics_fetcher import (
-                    fetch_bandcamp_lyrics, fetch_bandcamp_youtube,
-                )
-                loop = asyncio.get_running_loop()
-                lyrics, youtube_url = await asyncio.gather(
-                    loop.run_in_executor(None, fetch_bandcamp_lyrics, metadata),
-                    loop.run_in_executor(None, fetch_bandcamp_youtube, metadata),
-                )
-            except Exception as e:
-                app_logger.warning(f"Lyrics fetch failed (non-fatal): {e}")
+        lyrics, youtube_url, songs = await finding_words
 
         # Embed the lyrics into the media tags too (USLT / ©lyr / LYRICS)
         # so music players display them per song. A cover video also gets them
@@ -669,7 +688,7 @@ async def _run_download(download_id: str, download_params: dict):
                 await progress_callback(99, "Adding lyrics...", speed='', eta='')
                 tagged = await asyncio.get_running_loop().run_in_executor(
                     None, add_lyrics_to_download, result['file_path'], metadata, lyrics,
-                    cancelled.is_set,
+                    cancelled.is_set, songs,
                 )
                 if tagged:
                     app_logger.info(f"Lyrics added to {tagged} video(s)")
@@ -681,7 +700,7 @@ async def _run_download(download_id: str, download_params: dict):
         elif lyrics and result.get('file_path'):
             try:
                 from backend.utils.tag_writer import embed_lyrics_into_download
-                tagged = await loop.run_in_executor(
+                tagged = await asyncio.get_running_loop().run_in_executor(
                     None, embed_lyrics_into_download,
                     result['file_path'], lyrics, bool(concatenate),
                 )
@@ -745,6 +764,8 @@ async def _run_download(download_id: str, download_params: dict):
         download_states[download_id]['error_message'] = error_msg
         app_logger.error(f"Download error [{download_id[:8]}]: {error_msg}")
     finally:
+        if finding_words:
+            finding_words.cancel()
         discard_temp_entries(download_id)
         _clear_cancel(download_id)
         if download_id in active_downloads:

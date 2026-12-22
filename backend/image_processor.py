@@ -138,7 +138,8 @@ def _prune_cover_cache():
     """Remove oldest cached covers when total size exceeds COVER_CACHE_MAX_MB."""
     try:
         max_bytes = settings.COVER_CACHE_MAX_MB * 1024 * 1024
-        files = [p for p in COVER_CACHE_DIR.glob('*.jpg') if p.is_file()]
+        files = [p for p in COVER_CACHE_DIR.iterdir()
+                 if p.is_file() and '.part.' not in p.name]
         if not files:
             return
         total = sum(p.stat().st_size for p in files)

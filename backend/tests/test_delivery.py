@@ -115,10 +115,10 @@ def test_blur_strength_changes_the_render_and_its_cache_key(tmp_path):
             != image_processor.get_cache_key(src, '16:9', 'high', 'blur', 100))
 
 
-# ── three songs at a time ─────────────────────────────────────────────────────
+# ── several songs at a time ─────────────────────────────────────────────────────
 
 def test_only_soundcloud_and_bandcamp_download_side_by_side():
-    assert _parallel_tracks('soundcloud') == _parallel_tracks('bandcamp') == 3
+    assert _parallel_tracks('soundcloud') == _parallel_tracks('bandcamp') == 8
     assert _parallel_tracks('youtube') == _parallel_tracks('spotify') == 1
 
 
@@ -170,7 +170,7 @@ def test_album_side_by_side_keeps_numbers_and_retries_refusals(monkeypatch, tmp_
     from pathlib import Path
     names = sorted(f.name for f in Path(result['file_path']).glob('*.mp3'))
     assert names == [f'{n:03d} - Song {n}.mp3' for n in range(1, 8)]
-    assert 1 < _FakeYDL.most <= 3
+    assert 1 < _FakeYDL.most <= 8
 
 
 # ── downloaded before, and retry ──────────────────────────────────────────────

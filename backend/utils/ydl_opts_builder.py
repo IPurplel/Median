@@ -2,6 +2,8 @@ import os
 from typing import Optional, Callable, Union
 from backend.config import settings
 from backend.logger import app_logger
+from backend.utils.ffmpeg_handler import aac_tuning
+from backend.utils.site_reads import share_reads
 from backend.utils.validators import ORIGINAL_BITRATE
 
 
@@ -28,6 +30,8 @@ def new_ydl(opts: dict):
     ydl = yt_dlp.YoutubeDL(opts)
     if cookies:
         ydl.save_cookies = lambda: None
+    if hasattr(ydl, 'get_info_extractor'):
+        share_reads(ydl)
     if opts.get('postprocessors'):
         _respect_lower_bitrates(ydl)
     if opts.get('writesubtitles'):
@@ -217,15 +221,21 @@ def get_ydl_opts(
         elif fmt == 'flac':
             postprocessors = [{'key': 'FFmpegExtractAudio', 'preferredcodec': 'flac'}]
         elif fmt == 'mp3':
+            if bitrate_val in ('', '320'):
+                # A free Bandcamp song comes in every format, made by Bandcamp
+                # from the master. Taking the MP3 beats converting the FLAC.
+                opts['format'] = 'bestaudio[format_id=mp3-320]/bestaudio/best'
             pp = {'key': 'FFmpegExtractAudio', 'preferredcodec': 'mp3'}
             if bitrate_val:
                 pp['preferredquality'] = bitrate_val
             postprocessors = [pp]
         elif fmt in ('aac', 'm4a'):
+            opts['format'] = 'bestaudio[format_id=aac-hi]/bestaudio/best'
             # 'aac' would put a raw stream in the .m4a, which holds no tags.
             pp = {'key': 'FFmpegExtractAudio', 'preferredcodec': 'm4a'}
             if bitrate_val:
                 pp['preferredquality'] = bitrate_val
+                opts['postprocessor_args'] = {'extractaudio': aac_tuning(int(bitrate_val))}
             postprocessors = [pp]
         elif fmt == 'opus':
             pp = {'key': 'FFmpegExtractAudio', 'preferredcodec': 'opus', 'preferredquality': '0'}
@@ -324,7 +334,9 @@ def get_ydl_opts(
         if cover_container(fmt) == 'mp4':
             # AAC can be copied into an MP4 untouched. An uploader's original
             # file (SoundCloud's "download" format) still beats any stream.
+            # A free Bandcamp song's AAC is made from the master.
             opts['format'] = ('bestaudio[format_id=download]/'
+                              'bestaudio[format_id=aac-hi]/'
                               'bestaudio[acodec^=mp4a]/bestaudio/best')
         else:
             opts['format'] = 'bestaudio/best'

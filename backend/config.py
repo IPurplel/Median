@@ -114,7 +114,7 @@ class Settings(BaseSettings):
     # so the concat timeouts above apply to it too.
     # Songs downloaded at the same time for one SoundCloud or Bandcamp album.
     # YouTube always goes one by one: more trips its bot check.
-    ALBUM_PARALLEL_TRACKS: int = 3
+    ALBUM_PARALLEL_TRACKS: int = 8
 
     # How often followed artists are checked for new albums.
     FOLLOW_CHECK_HOURS: int = 6

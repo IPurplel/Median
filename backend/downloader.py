@@ -22,6 +22,7 @@ from backend.concatenation_engine import (
 )
 from backend.image_processor import download_cover_image, save_cover_as
 from backend.logger import app_logger
+from backend.utils.site_reads import forget_reads
 from backend.utils.ydl_opts_builder import (
     get_ydl_opts, FORMAT_EXT_MAP, VIDEO_FORMATS, cover_container, new_ydl,
     is_bot_check, explain_ydl_error,
@@ -775,6 +776,18 @@ def _parallel_tracks(platform: str) -> int:
     return 1
 
 
+def _parallel_renders() -> int:
+    """How many cover videos to put together at once: one per processor core.
+
+    What takes time in one is converting its sound, which uses a single core.
+    """
+    try:
+        cores = len(os.sched_getaffinity(0))
+    except AttributeError:   # not on Windows or macOS
+        cores = os.cpu_count() or 1
+    return max(1, min(cores, 8))
+
+
 def _bring_finished_songs(source: Path, target: Path, tracks: list,
                           skip: set = frozenset(), check: bool = False) -> Dict[int, Path]:
     """Copy songs an earlier run already finished into a new album folder.
@@ -1335,23 +1348,34 @@ async def download_playlist(
                     _download_pool, _download,
                     numbers if finished else (selected_indices or None), track_errors)
             else:
-                shares = [numbers[n::workers] for n in range(workers)]
+                # The longest songs go first, each to whoever has least to do.
+                length = {int(t.get('index') or n): t.get('duration') or 0
+                          for n, t in enumerate(tracks, 1)}
+                shares, load = [[] for _ in range(workers)], [0] * workers
+                for n in sorted(numbers, key=lambda n: -length.get(n, 0)):
+                    least = load.index(min(load))
+                    shares[least].append(n)
+                    load[least] += length.get(n, 0) or 1
                 logs = [_YdlErrorLog() for _ in shares]
                 results = await asyncio.gather(*[
                     loop.run_in_executor(_download_pool, _download, share, log)
                     for share, log in zip(shares, logs)
                 ], return_exceptions=True)
                 _check_cancelled(download_id)
-                failed = next((r for r in results if isinstance(r, BaseException)), None)
+                failed = any(isinstance(r, BaseException) for r in results)
                 track_errors.messages = [m for log in logs for m in log.messages]
-                if failed or any('429' in m for m in track_errors.messages):
-                    # Too fast for the site: what's missing goes one by one.
+                if failed or any(not _is_permanently_gone(m) and not is_bot_check(m)
+                                 for m in track_errors.messages):
+                    # Too fast for the site, or an address that ran out: what's
+                    # missing is asked for anew, one by one.
                     have = {f.name.partition(' - ')[0] for f in _album_media_files(album_folder)}
                     missing = [n for n in numbers if f'{n:03d}' not in have]
                     if missing:
                         app_logger.warning(
                             f"{len(missing)} track(s) refused side by side, retrying one by one")
-                        await asyncio.sleep(5)
+                        forget_reads()
+                        await asyncio.sleep(5 if any('429' in m for m in track_errors.messages)
+                                            else 1)
                         track_errors = _YdlErrorLog()
                         await loop.run_in_executor(
                             _download_pool, _download, missing, track_errors)
@@ -1396,13 +1420,11 @@ async def download_playlist(
                 for n, t in enumerate(tracks, 1)
             }
             failed = []
-            for i, audio_file in enumerate(audio_files):
-                if progress_callback:
-                    await progress_callback(
-                        95 + 4 * i / len(audio_files),
-                        f"Making video {i + 1}/{len(audio_files)}...",
-                        speed='', eta='',
-                    )
+            made = 0
+            slots = asyncio.Semaphore(_parallel_renders())
+
+            async def make_video(i: int, audio_file: Path):
+                nonlocal made
                 number, _, rest = audio_file.stem.partition(' - ')
                 # Prefer the cleaned title from the metadata; the filename
                 # carries yt-dlp's raw one, "Artist - Song" prefix and all.
@@ -1415,25 +1437,28 @@ async def download_playlist(
                 # video is written beside it and moved over at the end.
                 rendering = album_folder / f'_render_{i:03d}.{ext}'
                 meta = _album_meta(metadata, track_title, artist, album=album)
-                try:
-                    ok = await create_cover_audio_video(
-                        audio_files=[str(audio_file)],
-                        cover_path=cover_path,
-                        output_path=str(rendering),
-                        tracks_meta=[{'title': track_title, 'artist': artist, 'duration': 0}],
-                        album_meta=meta,
-                        cover_ratio=cs.get('ratio', '1:1'),
-                        cover_resolution=cs.get('resolution', 'original'),
-                        cover_background=cs.get('background', 'blur'),
-                        cover_blur=cs.get('blur', 50),
-                        add_chapters=False,
-                        bitrate=bitrate,
-                    )
-                    if ok:
-                        _embed_mp4_cover(rendering, cover_path, meta)
-                except Exception as e:
-                    app_logger.error(f"cover_audio merge failed for {audio_file.name}: {e}")
-                    ok = False
+                async with slots:
+                    _check_cancelled(download_id)
+                    try:
+                        ok = await create_cover_audio_video(
+                            audio_files=[str(audio_file)],
+                            cover_path=cover_path,
+                            output_path=str(rendering),
+                            tracks_meta=[{'title': track_title, 'artist': artist, 'duration': 0}],
+                            album_meta=meta,
+                            cover_ratio=cs.get('ratio', '1:1'),
+                            cover_resolution=cs.get('resolution', 'original'),
+                            cover_background=cs.get('background', 'blur'),
+                            cover_blur=cs.get('blur', 50),
+                            add_chapters=False,
+                            bitrate=bitrate,
+                        )
+                        if ok:
+                            await asyncio.get_running_loop().run_in_executor(
+                                None, _embed_mp4_cover, rendering, cover_path, meta)
+                    except Exception as e:
+                        app_logger.error(f"cover_audio merge failed for {audio_file.name}: {e}")
+                        ok = False
                 # Either way the bare audio goes: it is not what was asked
                 # for, and left behind it used to pass as the finished track.
                 audio_file.unlink(missing_ok=True)
@@ -1442,6 +1467,20 @@ async def download_playlist(
                 else:
                     rendering.unlink(missing_ok=True)
                     failed.append(track_title)
+                made += 1
+                if progress_callback:
+                    await progress_callback(
+                        95 + 4 * made / len(audio_files),
+                        f"Made video {made}/{len(audio_files)}",
+                        speed='', eta='',
+                    )
+
+            outcomes = await asyncio.gather(
+                *[make_video(i, f) for i, f in enumerate(audio_files)],
+                return_exceptions=True)
+            for outcome in outcomes:
+                if isinstance(outcome, BaseException):
+                    raise outcome
 
             if failed and len(failed) == len(audio_files):
                 raise RuntimeError(

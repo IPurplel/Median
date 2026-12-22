@@ -1,15 +1,18 @@
 import os
 import asyncio
 import functools
+import hashlib
+import math
 import tempfile
+import threading
 from pathlib import Path
 from typing import List, Dict, Optional, Callable
 from backend.utils.ffmpeg_handler import (
     run_ffmpeg, get_media_duration, validate_media_file, get_video_dimensions,
-    get_stream_signature, get_media_info,
+    get_stream_signature, get_media_info, aac_tuning,
 )
 from backend.ffmpeg_chapters_handler import add_chapters_to_file, generate_ffmpeg_metadata
-from backend.image_processor import process_cover_image
+from backend.image_processor import COVER_CACHE_DIR, process_cover_image
 from backend.config import settings
 from backend.logger import app_logger
 
@@ -161,7 +164,9 @@ def _audio_encoder_args(out_ext, bitrate=""):
         rate = min(int(br[:-1]), 256) if br[:-1].isdigit() else 192
         return ['-c:a', 'libopus', '-b:a', f'{rate}k']
     if ext in ('m4a', 'aac', 'mp4', 'mkv'):
-        return ['-c:a', 'aac', '-b:a', br or settings.AUDIO_BITRATE_DEFAULT]
+        rate = br or settings.AUDIO_BITRATE_DEFAULT
+        digits = ''.join(ch for ch in rate if ch.isdigit())
+        return ['-c:a', 'aac', *aac_tuning(int(digits or 0)), '-b:a', rate]
     return ['-c:a', 'libmp3lame', '-b:a', br or settings.AUDIO_BITRATE_DEFAULT]
 
 
@@ -758,6 +763,63 @@ def _cover_audio_codec(audio_path: str, container: str, bitrate: str = '',
     return _audio_encoder_args(container, str(limit) if limit else '')
 
 
+# Players can only jump to a keyframe, so one comes every this many seconds.
+_CLIP_SECONDS = 10
+_clip_lock = threading.Lock()
+
+
+def _still_clip(image: str, container: str) -> Optional[str]:
+    """A few seconds of video showing one picture, encoded once and kept.
+
+    Blocking. Every second of a cover video is the same picture, so the video
+    is this clip repeated. Encoding the whole length gave the same frames for
+    dozens of times the work, again for every song of an album.
+    """
+    fps = settings.COVER_VIDEO_FPS
+    kind = 'webm' if container == 'webm' else 'mp4'
+    if kind == 'webm':
+        codec = ['-c:v', _vp9_encoder(), '-b:v', '0', '-crf', str(settings.VIDEO_CRF),
+                 # Same speed settings as the video merge (BE-022).
+                 '-deadline', 'realtime', '-cpu-used', '8', '-row-mt', '1',
+                 # A hidden frame at the seam would be shown twice.
+                 '-auto-alt-ref', '0', '-lag-in-frames', '0']
+    else:
+        codec = ['-c:v', settings.VIDEO_CODEC_H264, '-preset', settings.VIDEO_PRESET,
+                 '-tune', settings.VIDEO_TUNE_STILL, '-crf', str(settings.VIDEO_CRF),
+                 '-bf', '0']
+    frames = max(1, round(fps * _CLIP_SECONDS))
+    args = [
+        '-loop', '1', '-framerate', str(fps), '-i', image, '-frames:v', str(frames),
+        *codec,
+        # Images are full-range BT.601; HD video is read as BT.709. Without
+        # converting, players show the cover's colours shifted.
+        '-vf', 'scale=trunc(iw/2)*2:trunc(ih/2)*2:flags=lanczos+accurate_rnd'
+               ':out_color_matrix=bt709:out_range=tv',
+        '-pix_fmt', 'yuv420p',
+        '-colorspace', 'bt709', '-color_primaries', 'bt709',
+        '-color_trc', 'bt709', '-color_range', 'tv',
+        '-g', str(frames), '-map_metadata', '-1',
+    ]
+    how = repr([a for a in args if a != image])
+    name = hashlib.md5(Path(image).read_bytes() + how.encode()).hexdigest()
+    clip = COVER_CACHE_DIR / f'{name}.{kind}'
+    # One at a time: the songs of an album all ask for the same clip at once.
+    with _clip_lock:
+        if clip.is_file():
+            os.utime(clip)   # the oldest ones are pruned first
+            return str(clip)
+        COVER_CACHE_DIR.mkdir(parents=True, exist_ok=True)
+        part = clip.with_name(f'{name}.part.{kind}')
+        code, _, stderr = run_ffmpeg(args + ['-y', str(part)],
+                                     timeout=settings.COVER_MERGE_TIMEOUT)
+        if code or not part.is_file() or not part.stat().st_size:
+            part.unlink(missing_ok=True)
+            app_logger.error(f"Cover clip failed (exit {code}): {stderr[-500:]}")
+            return None
+        os.replace(part, clip)
+        return str(clip)
+
+
 async def create_cover_audio_video(
     audio_files: List[str],
     cover_path: str,
@@ -859,49 +921,21 @@ async def create_cover_audio_video(
         def _merge():
             out_ext = Path(output_path).suffix.lower().lstrip('.')
 
-            # Bound the looped still image to the audio length. At a low frame
-            # rate -shortest lets the video encoder run ahead and overshoot the
-            # audio (e.g. 1fps produced a 174s video for 120s of audio), so cap
-            # the image input duration explicitly; -shortest stays as a fallback
-            # when the duration can't be probed.
             audio_dur = get_media_duration(audio_for_merge)
 
-            args = ['-loop', '1', '-framerate', str(settings.COVER_VIDEO_FPS)]
+            clip = _still_clip(processed_cover, out_ext)
+            if not clip:
+                return -1, '', 'the cover could not be turned into video'
+            args = ['-stream_loop', '-1', '-i', clip, '-i', audio_for_merge,
+                    '-c:v', 'copy',
+                    *_cover_audio_codec(audio_for_merge, out_ext, bitrate, may_copy_audio),
+                    '-map', '0:v:0', '-map', '1:a:0',
+                    '-map_chapters', '-1']
+            # The picture repeats forever, so the sound sets the length.
             if audio_dur:
-                args += ['-t', f'{audio_dur:.3f}']
-            args += ['-i', processed_cover, '-i', audio_for_merge]
-
-            if out_ext == 'webm':
-                args += [
-                    '-c:v', _vp9_encoder(),
-                    '-b:v', '0', '-crf', str(settings.VIDEO_CRF),
-                    # Same speed settings as the video merge (BE-022).
-                    '-deadline', 'realtime', '-cpu-used', '8', '-row-mt', '1',
-                ]
+                pictures = math.ceil(audio_dur * settings.COVER_VIDEO_FPS - 0.1)
+                args += ['-t', f'{audio_dur:.3f}', '-frames:v', str(max(1, pictures))]
             else:
-                args += [
-                    '-c:v', settings.VIDEO_CODEC_H264,
-                    '-preset', settings.VIDEO_PRESET,
-                    '-tune', settings.VIDEO_TUNE_STILL,
-                    '-crf', str(settings.VIDEO_CRF),
-                ]
-            args += [
-                # Images are full-range BT.601; HD video is read as BT.709.
-                # Without converting, players show the cover's colours shifted.
-                '-vf', 'scale=trunc(iw/2)*2:trunc(ih/2)*2:flags=lanczos+accurate_rnd'
-                       ':out_color_matrix=bt709:out_range=tv',
-                '-pix_fmt', 'yuv420p',
-                '-colorspace', 'bt709', '-color_primaries', 'bt709',
-                '-color_trc', 'bt709', '-color_range', 'tv',
-                # At 1 fps the default keyframe gap is over four minutes, and
-                # players can only jump to a keyframe when seeking.
-                '-g', str(max(1, round(settings.COVER_VIDEO_FPS * 10))),
-                *_cover_audio_codec(audio_for_merge, out_ext, bitrate, may_copy_audio),
-                '-map', '0:v:0', '-map', '1:a:0',
-                '-map_chapters', '-1',
-            ]
-            if not audio_dur:
-                # With a known length it would cut the last frames instead.
                 args += ['-shortest']
             if out_ext == 'mkv':
                 args += _matroska_attachment_args(processed_cover)

@@ -12,6 +12,7 @@ import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 
 from backend.logger import app_logger
+from backend.utils.site_reads import bandcamp_page, clean_url, songs_without_lyrics
 
 _TRALBUM_RE = re.compile(r'data-tralbum="([^"]+)"')
 
@@ -27,7 +28,7 @@ def _fetch_page(url: str, timeout: int = 15) -> str:
 
 
 def _track_page_lyrics(url: str) -> str:
-    match = _TRALBUM_RE.search(_fetch_page(url))
+    match = _TRALBUM_RE.search(bandcamp_page(url, lambda: _fetch_page(url)))
     if not match:
         return ''
     data = json.loads(html.unescape(match.group(1)))
@@ -50,6 +51,15 @@ def fetch_bandcamp_lyrics(metadata: dict) -> list:
              'number': t.get('index')}
             for t in (metadata.get('tracks') or [])[:MAX_LYRICS_TRACKS]
         ]
+        # The album page says which songs have lyrics. Only those are opened.
+        album = metadata.get('url') or ''
+        if 'bandcamp.com/album/' in album:
+            try:
+                bandcamp_page(album, lambda: _fetch_page(album))
+            except Exception as e:
+                app_logger.debug(f"Album page not read for lyrics: {e}")
+            without = songs_without_lyrics(album)
+            entries = [e for e in entries if clean_url(e['url']) not in without]
     else:
         entries = [{'title': metadata.get('title', ''), 'url': metadata.get('url', '')}]
 
@@ -116,7 +126,7 @@ def fetch_bandcamp_youtube(metadata: dict) -> str:
     if 'bandcamp.com' not in url or not url.startswith('http'):
         return ''
     try:
-        return _find_youtube_link(_fetch_page(url))
+        return _find_youtube_link(bandcamp_page(url, lambda: _fetch_page(url)))
     except Exception as e:
         app_logger.debug(f"YouTube link lookup failed for {url}: {e}")
         return ''

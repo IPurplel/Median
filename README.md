@@ -100,7 +100,7 @@ All options live in `.env`. None are required — the defaults are production-re
 |---|---|---|
 | `PORT` | `8080` | External port served by nginx |
 | `MEDIAN_NAME` | `median` | Container name; change it to run two copies side by side |
-| `ALBUM_PARALLEL_TRACKS` | `3` | Songs downloaded at once for one SoundCloud or Bandcamp album |
+| `ALBUM_PARALLEL_TRACKS` | `8` | Songs downloaded at once for one SoundCloud or Bandcamp album |
 | `FOLLOW_CHECK_HOURS` | `6` | How often followed artists are checked for new albums |
 | `YTDLP_UPDATE_CHECK` | `true` | Ask PyPI once a day whether a newer yt-dlp is out |
 | `SUBTITLE_LANGUAGES` | `ar,en` | Subtitles put inside YouTube videos, when the uploader added them. Empty turns it off |

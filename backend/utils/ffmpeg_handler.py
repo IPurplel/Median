@@ -95,6 +95,20 @@ def run_ffmpeg(args: list, timeout: int = 3600) -> tuple:
         return -1, "", str(e)
 
 
+def aac_tuning(kbps: int) -> list:
+    """Options that make ffmpeg's AAC encoder both faster and more exact.
+
+    Its default search is slow and, measured against the source, further off
+    than the fast one. The tricks it turns on to save space (sharing the sound
+    of both sides, replacing noise) cost most of the time, and with 256 kbps or
+    more there is no space to save.
+    """
+    if kbps < 128:
+        return []
+    plain = ['-aac_is', '0', '-aac_pns', '0', '-aac_ms', '0'] if kbps >= 256 else []
+    return ['-aac_coder', 'fast', *plain]
+
+
 def get_media_duration(file_path: str) -> Optional[float]:
     ffprobe = get_ffprobe_path() or "ffprobe"
     cmd = [
