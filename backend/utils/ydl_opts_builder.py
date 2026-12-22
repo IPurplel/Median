@@ -139,6 +139,11 @@ FORMAT_EXT_MAP = {
     'opus': 'webm',
 }
 
+# A free Bandcamp song comes in every format. The 320 kbps MP3 is a fifth of the
+# FLAC's size and hard to tell from it; "Original" and FLAC still take the FLAC.
+# Its "aac-hi" is no shortcut to AAC: measured, it was only about 122 kbps.
+_FREE_MP3 = 'bestaudio[format_id=mp3-320]'
+
 DEFAULT_VIDEO_HEIGHT = 1080
 VIDEO_HEIGHTS = (4320, 2160, 1440, 1080, 720, 480, 360)
 
@@ -221,16 +226,13 @@ def get_ydl_opts(
         elif fmt == 'flac':
             postprocessors = [{'key': 'FFmpegExtractAudio', 'preferredcodec': 'flac'}]
         elif fmt == 'mp3':
-            if bitrate_val in ('', '320'):
-                # A free Bandcamp song comes in every format, made by Bandcamp
-                # from the master. Taking the MP3 beats converting the FLAC.
-                opts['format'] = 'bestaudio[format_id=mp3-320]/bestaudio/best'
+            opts['format'] = f'{_FREE_MP3}/bestaudio/best'
             pp = {'key': 'FFmpegExtractAudio', 'preferredcodec': 'mp3'}
             if bitrate_val:
                 pp['preferredquality'] = bitrate_val
             postprocessors = [pp]
         elif fmt in ('aac', 'm4a'):
-            opts['format'] = 'bestaudio[format_id=aac-hi]/bestaudio/best'
+            opts['format'] = f'{_FREE_MP3}/bestaudio/best'
             # 'aac' would put a raw stream in the .m4a, which holds no tags.
             pp = {'key': 'FFmpegExtractAudio', 'preferredcodec': 'm4a'}
             if bitrate_val:
@@ -334,12 +336,12 @@ def get_ydl_opts(
         if cover_container(fmt) == 'mp4':
             # AAC can be copied into an MP4 untouched. An uploader's original
             # file (SoundCloud's "download" format) still beats any stream.
-            # A free Bandcamp song's AAC is made from the master.
             opts['format'] = ('bestaudio[format_id=download]/'
-                              'bestaudio[format_id=aac-hi]/'
                               'bestaudio[acodec^=mp4a]/bestaudio/best')
         else:
             opts['format'] = 'bestaudio/best'
+        if not keep_original:
+            opts['format'] = f"{_FREE_MP3}/{opts['format']}"
         opts['writethumbnail'] = True
         opts['postprocessors'] = [{'key': 'FFmpegThumbnailsConvertor', 'format': 'jpg'}]
 

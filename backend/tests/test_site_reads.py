@@ -97,9 +97,10 @@ def test_free_songs_still_open_their_own_page_to_download(site):
 
 
 @pytest.mark.parametrize('kind,fmt,bitrate,want', [
-    ('audio', 'mp3', '320', 'mp3-320'), ('audio', 'mp3', '128', 'flac'), ('audio', 'flac', '', 'flac'),
-    ('audio', 'aac', '320', 'aac-hi'), ('audio', 'mp3', 'original', 'flac'),
-    ('cover_audio', 'mp4', '320', 'aac-hi'),
+    ('audio', 'mp3', '320', 'mp3-320'), ('audio', 'mp3', '128', 'mp3-320'), ('audio', 'flac', '', 'flac'),
+    ('audio', 'aac', '320', 'mp3-320'), ('audio', 'mp3', 'original', 'flac'),
+    ('cover_audio', 'mp4', '320', 'mp3-320'), ('cover_audio', 'mp4', 'original', 'flac'),
+    ('cover_audio', 'mkv', '320', 'mp3-320'),
 ])
 def test_free_files_are_taken_in_the_format_that_was_chosen(kind, fmt, bitrate, want):
     formats = [{'format_id': i, 'url': 'https://x/' + i, 'ext': e, 'acodec': i.split('-')[0], 'vcodec': 'none',
@@ -110,7 +111,7 @@ def test_free_files_are_taken_in_the_format_that_was_chosen(kind, fmt, bitrate, 
     assert got['format_id'] == want
 
 
-@pytest.mark.parametrize('fmt,bitrate,want', [('mp3', '320', 'mp3-320'), ('aac', '256', 'aac-hi'),
+@pytest.mark.parametrize('fmt,bitrate,want', [('mp3', '320', 'mp3-320'), ('flac', '', 'flac'),
                                               ('mp3', 'original', 'flac')])
 def test_only_the_chosen_free_file_is_asked_for(fmt, bitrate, want):
     asked = []

@@ -155,12 +155,12 @@ def free_files(chosen, downloading: bool) -> tuple:
     """Which files of a free download to ask for: the one this job will take.
 
     Bandcamp offers ten, and yt-dlp asks for the address of each: six seconds a
-    song. get_ydl_opts names the MP3 or AAC when that is what was chosen. While
+    song. get_ydl_opts names the MP3 when that is what it wants. While
     a link is only being checked, the choice is still open.
     """
     if not downloading:
-        return 'flac', 'mp3-320', 'aac-hi'
-    return (next((f for f in ('mp3-320', 'aac-hi') if f in str(chosen or '')), 'flac'),)
+        return 'flac', 'mp3-320'
+    return ('mp3-320',) if 'mp3-320' in str(chosen or '') else ('flac',)
 
 
 def share_reads(ydl):
