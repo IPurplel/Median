@@ -123,6 +123,10 @@ class Settings(BaseSettings):
     # Ask PyPI once a day whether a newer yt-dlp is out.
     YTDLP_UPDATE_CHECK: bool = True
 
+    # Where the site and the updater beside it leave each other word
+    # (updater/install.sh). No updater, no update button.
+    UPDATER_FOLDER: str = "/app/updater"
+
     # Subtitles to put inside YouTube videos, when the uploader added them.
     # Comma-separated language codes; empty turns it off.
     SUBTITLE_LANGUAGES: str = "ar,en"

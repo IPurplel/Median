@@ -21,6 +21,10 @@ services:
       - median_logs:/app/logs
       # cookies.txt for YouTube's sign-in check (YTDLP_COOKIES_FILE in .env)
       - ./cookies:/app/cookies:ro,z
+      # The update button (updater/install.sh). The site can only leave an
+      # empty file in request/, and read how it went in status/.
+      - ./updater/request:/app/updater/request:z
+      - ./updater/status:/app/updater/status:ro,z
     expose:
       - "5000"
     networks:

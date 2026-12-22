@@ -9,6 +9,7 @@ from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Dict, Optional, List, Literal
+from urllib.parse import urlparse
 
 import aiohttp
 from fastapi import FastAPI, HTTPException, BackgroundTasks, Query, Security, Depends, UploadFile, File, Request
@@ -33,6 +34,7 @@ from backend.utils.validators import validate_url, is_valid_uuid, validate_bitra
 from backend.utils.file_organizer import format_file_size, format_duration
 from backend.utils.ffmpeg_handler import is_ffmpeg_available
 from backend.utils.ydl_opts_builder import cookies_file, cover_container
+from backend.utils import self_update
 from backend.utils.ytdlp_update import available_update
 
 # ── Auth ──────────────────────────────────────────────────────────────────────
@@ -451,7 +453,6 @@ class CoverPreviewRequest(BaseModel):
     def must_be_allowed_host(cls, v):
         if v is None:
             return v
-        from urllib.parse import urlparse
         p = urlparse(v)
         if p.scheme not in ("http", "https") or p.netloc not in settings.ALLOWED_THUMBNAIL_HOSTS:
             raise ValueError("thumbnail_url host not permitted")
@@ -562,6 +563,47 @@ async def health():
         "active_downloads": len(active_downloads),
         "timestamp": datetime.now().isoformat(),
     }
+
+
+@app.get("/api/update")
+async def update_status():
+    return {
+        **self_update.read_status(),
+        "build": os.environ.get("MEDIAN_BUILD") or "dev",
+        "yt_dlp_update": available_update(),
+    }
+
+
+def _ask_updater(request: Request, *names: str):
+    # Any page open in the same browser can post here. Only Median's own may.
+    origin = request.headers.get('origin')
+    if origin and urlparse(origin).hostname != request.url.hostname:
+        raise HTTPException(403, "Updates can only be started from Median itself.")
+    status = self_update.read_status()
+    if not status['installed']:
+        raise HTTPException(404, "The updater isn't set up on this server.")
+    if status['state'] == 'working':
+        raise HTTPException(409, "An update is already running.")
+    try:
+        for name in names:
+            self_update.ask(name)
+    except OSError as e:
+        app_logger.warning(f"Could not reach the updater: {e}")
+        raise HTTPException(500, "The updater couldn't be reached. Run updater/install.sh again.")
+
+
+@app.post("/api/update", dependencies=[Depends(require_token)])
+async def start_update(request: Request):
+    """Install the newest version. Running downloads go on after the restart."""
+    _ask_updater(request, 'update-fresh' if available_update() else 'update')
+    app_logger.info("Update asked for from the site")
+    return {"success": True}
+
+
+@app.post("/api/update/check", dependencies=[Depends(require_token)])
+async def check_for_update(request: Request):
+    _ask_updater(request, 'check')
+    return {"success": True}
 
 
 @app.get("/api/platforms")
@@ -1674,7 +1716,6 @@ def _format_release_date(raw) -> str:
 def _artist_page_url(row) -> str:
     """The artist's page (not the album page): stored channel/uploader URL when
     the platform reports one, otherwise derived from the download URL."""
-    from urllib.parse import urlparse
 
     stored = (row['artist_url'] if 'artist_url' in row.keys() else '') or ''
     if stored.startswith('http'):
@@ -2348,7 +2389,6 @@ async def download_backup(backup_id: str):
 
 @app.get("/api/thumbnail")
 async def thumbnail_proxy(url: str = Query(...), request: Request = None):
-    from urllib.parse import urlparse
 
     ip = _get_client_ip(request) if request else "unknown"
     if not _rate_check(ip, limit=120, window=60):

@@ -683,6 +683,12 @@ body {
 .disk-bar { flex: 1; height: 4px; border-radius: 2px; background: var(--bg-4); overflow: hidden; }
 .disk-bar i { display: block; height: 100%; background: var(--accent); }
 .is-low .disk-bar i { background: var(--yellow); }
+.update-row { display: flex; align-items: center; justify-content: space-between; gap: 14px; font-size: 12px; color: var(--text-2); }
+.update-row.is-new { font-size: 13px; color: var(--text); padding: 10px 14px; border: 1px solid color-mix(in srgb, var(--accent) 45%, transparent); border-radius: var(--radius-sm); background: color-mix(in srgb, var(--accent) 10%, transparent); }
+.update-row .dl-btn { flex: none; white-space: nowrap; }
+.update-row .update-go { border-color: var(--accent); color: var(--accent); }
+.update-info summary { cursor: pointer; margin-top: 4px; font-size: 12px; color: var(--text-2); }
+.update-info ul { margin: 6px 0 0; padding-inline-start: 18px; font-size: 12px; color: var(--text-2); }
 
 .follow-empty { font-size: 13px; color: var(--text-2); }
 .follow { padding: 12px 0; border-bottom: 1px solid var(--border); }

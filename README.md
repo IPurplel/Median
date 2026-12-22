@@ -57,8 +57,8 @@ Supports **YouTube**, **SoundCloud**, **Bandcamp**, and **Spotify**\* — runs e
 ### 1. Clone
 
 ```bash
-git clone https://github.com/IPurplel/Median-2.git
-cd Median-2
+git clone https://github.com/IPurplel/Median.git
+cd Median
 ```
 
 ### 2. Configure
@@ -89,6 +89,23 @@ docker compose up -d
 ```
 
 Open **http://localhost:8080** 🎉
+
+---
+
+### 4. The update button (optional)
+
+```bash
+sudo bash updater/install.sh
+docker compose up -d
+```
+
+Median then says when a newer version is out and installs it with one press.
+It needs Linux with systemd, and a folder that was cloned with git. A small
+service beside the containers does the work: the site itself gets no access to
+Docker and can't choose what is installed. The database is copied first, the
+site stays up while the new version is built, and the version before it comes
+back by itself if the new one doesn't start. `sudo bash updater/install.sh --remove`
+takes the button away.
 
 ---
 
