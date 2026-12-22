@@ -10,7 +10,8 @@ from backend.utils.validators import detect_platform, is_playlist_url
 from backend.utils.file_organizer import (
     get_single_track_filename, get_album_filename,
     reserve_playlist_folder,
-    reserve_unique_file, find_downloaded_file, find_any_media_file
+    reserve_unique_file, find_downloaded_file, find_any_media_file,
+    format_file_size,
 )
 from backend.utils.validators import ORIGINAL_BITRATE, sanitize_filename
 from backend.concatenation_engine import (
@@ -358,6 +359,7 @@ async def download_single(
     cover_settings: Optional[dict] = None,
     cover_id: Optional[str] = None,
     download_id: Optional[str] = None,
+    quality: str = '',
 ) -> Dict[str, Any]:
     import yt_dlp
 
@@ -405,7 +407,8 @@ async def download_single(
                     main_loop
                 )
 
-    ydl_opts = get_ydl_opts(download_type, fmt, bitrate, temp_template + '.%(ext)s', make_cancel_hook(download_id, hook))
+    ydl_opts = get_ydl_opts(download_type, fmt, bitrate, temp_template + '.%(ext)s',
+                            make_cancel_hook(download_id, hook), quality=quality)
     # A single download is one video even when its link carries &list= —
     # without this yt-dlp fetched the entire playlist or Mix (BE-034).
     ydl_opts['noplaylist'] = True
@@ -493,6 +496,8 @@ async def download_single(
             album_meta=_album_meta(metadata, title, artist),
             cover_ratio=cs.get('ratio', '1:1'),
             cover_resolution=cs.get('resolution', 'original'),
+            cover_background=cs.get('background', 'blur'),
+            cover_blur=cs.get('blur', 50),
             add_chapters=False,
             bitrate=bitrate,
         )
@@ -746,6 +751,69 @@ def _album_media_files(folder: Path) -> list:
     ] if folder.is_dir() else []
 
 
+def _parallel_tracks(platform: str) -> int:
+    """How many songs of one album to fetch at the same time.
+
+    SoundCloud and Bandcamp allow a few. YouTube answers parallel requests with
+    its bot check, which then blocks everything from this address.
+    """
+    if platform in ('soundcloud', 'bandcamp'):
+        return max(1, settings.ALBUM_PARALLEL_TRACKS)
+    return 1
+
+
+class _AlbumProgress:
+    """Progress of an album whose songs may be downloading side by side."""
+
+    def __init__(self, tracks: list, total: int, callback: Optional[Callable],
+                 loop, scale: float):
+        self._weights = TrackWeights(tracks).weights
+        self._sum = sum(self._weights) or 1.0
+        self._total = total
+        self._callback = callback
+        self._loop = loop
+        self._scale = scale
+        self._within: Dict[int, float] = {}
+        self._speeds: Dict[int, float] = {}
+        self._eta = JobEta()
+        self._lock = threading.Lock()
+        self.finished = set()
+
+    def _send(self, speed: str = ''):
+        done = sum(
+            w * (1.0 if i in self.finished else self._within.get(i, 0.0))
+            for i, w in enumerate(self._weights)
+        ) / self._sum
+        if not self._callback or not self._loop.is_running():
+            return
+        count = min(len(self.finished), self._total)
+        asyncio.run_coroutine_threadsafe(
+            self._callback(
+                min(self._scale, done * self._scale),
+                f"Downloaded {count}/{self._total} tracks",
+                speed=speed, eta=self._eta.remaining_text(done),
+            ),
+            self._loop,
+        )
+
+    def downloading(self, i: int, d: dict):
+        got = d.get('downloaded_bytes') or 0
+        want = d.get('total_bytes') or d.get('total_bytes_estimate') or 0
+        with self._lock:
+            if i in self.finished:
+                return   # a video's second stream; its song is already counted
+            self._within[i] = min(1.0, got / want) if want else 0.0
+            self._speeds[i] = d.get('speed') or 0
+            speed = sum(self._speeds.values())
+            self._send(f"{format_file_size(int(speed))}/s" if speed else '')
+
+    def finish(self, i: int):
+        with self._lock:
+            self.finished.add(i)
+            self._speeds.pop(i, None)
+            self._send()
+
+
 async def _download_each_track(
     tracks: list,
     album_folder: Path,
@@ -754,6 +822,7 @@ async def _download_each_track(
     bitrate: str,
     progress_callback: Optional[Callable],
     download_id: Optional[str] = None,
+    quality: str = '',
 ) -> list:
     """Download an album whose tracks each come from a different source URL.
 
@@ -822,7 +891,7 @@ async def _download_each_track(
                 )
 
         ydl_opts = get_ydl_opts(
-            download_type, fmt, bitrate, stem + '.%(ext)s', track_hook,
+            download_type, fmt, bitrate, stem + '.%(ext)s', track_hook, quality=quality,
         )
 
         sources = [track_url] + list(track.get('url_alternatives') or [])
@@ -873,6 +942,7 @@ async def download_playlist(
     crossfade_duration: Optional[float] = None,
     download_id: Optional[str] = None,
     selected_indices: Optional[list] = None,
+    quality: str = '',
 ) -> Dict[str, Any]:
     import yt_dlp
 
@@ -902,61 +972,29 @@ async def download_playlist(
         # and re-encoding if a crossfade was asked for — has no comparable unit
         # of work to extrapolate from, so the figure is dropped there rather
         # than invented.
-        job_eta = JobEta()
-        weights = TrackWeights(tracks)
+        loop = asyncio.get_running_loop()
+        progress = _AlbumProgress(tracks, track_count, progress_callback, loop, 70)
+        slots = asyncio.Semaphore(_parallel_tracks(metadata.get('platform')))
 
-        try:
-            for i, track in enumerate(tracks):
-                track_url = track.get('url', '')
-                if not track_url:
-                    await _warn(
-                        progress_callback,
-                        f"Track {i+1} ({track.get('title', '?')}) has no URL — skipped"
-                    )
-                    continue
+        async def fetch(i: int, track: dict):
+            async with slots:
+                _check_cancelled(download_id)
 
-                pct_base = (i / max(track_count, 1)) * 70
-
-                if progress_callback:
-                    await progress_callback(
-                        pct_base,
-                        f"Downloading track {i+1}/{track_count}...",
-                        eta=job_eta.remaining_text(weights.fraction(i)),
-                    )
-
-                temp_template = str(temp_dir / f"track_{i:03d}")
-
-                loop = asyncio.get_running_loop()
-
-                def merge_hook(d, _i=i):
-                    if d.get('status') != 'downloading' or not progress_callback:
-                        return
-                    got = d.get('downloaded_bytes') or 0
-                    want = d.get('total_bytes') or d.get('total_bytes_estimate') or 0
-                    within = (got / want) if want else 0.0
-                    done = weights.fraction(_i, within)
-                    if loop.is_running():
-                        asyncio.run_coroutine_threadsafe(
-                            progress_callback(
-                                done * 70,
-                                f"Downloading track {_i + 1}/{track_count}...",
-                                speed=(d.get('_speed_str') or '').strip(),
-                                eta=job_eta.remaining_text(done),
-                            ),
-                            loop,
-                        )
+                def merge_hook(d):
+                    if d.get('status') == 'downloading':
+                        progress.downloading(i, d)
 
                 ydl_opts = get_ydl_opts(
                     download_type, fmt, bitrate,
-                    temp_template + '.%(ext)s', make_cancel_hook(download_id, merge_hook)
+                    str(temp_dir / f"track_{i:03d}") + '.%(ext)s',
+                    make_cancel_hook(download_id, merge_hook), quality=quality,
                 )
-
                 # Same fallback ladder as separate-track downloads: the
                 # matched runner-ups ride along, so one dead primary costs the
                 # merge one track at most (BE-002).
                 try:
                     await _fetch_with_fallback(
-                        [track_url] + list(track.get('url_alternatives') or []),
+                        [track['url']] + list(track.get('url_alternatives') or []),
                         ydl_opts, f"Track {i+1} ({track.get('title', '?')})",
                         download_id=download_id,
                     )
@@ -965,7 +1003,28 @@ async def download_playlist(
                     if isinstance(e, _DC2):
                         raise
                     app_logger.warning(f"Track {i+1} download raised: {e}")
+                progress.finish(i)
 
+        try:
+            # Every worker is waited for before the folder is removed, also
+            # after a cancel, so none is left writing into it.
+            outcomes = await asyncio.gather(
+                *[fetch(i, t) for i, t in enumerate(tracks) if t.get('url')],
+                return_exceptions=True,
+            )
+            for outcome in outcomes:
+                if isinstance(outcome, BaseException):
+                    raise outcome
+
+            # Collected in album order, whatever order they finished in.
+            for i, track in enumerate(tracks):
+                if not track.get('url'):
+                    await _warn(
+                        progress_callback,
+                        f"Track {i+1} ({track.get('title', '?')}) has no URL — skipped"
+                    )
+                    continue
+                temp_template = str(temp_dir / f"track_{i:03d}")
                 f = _find_output(temp_template, download_type, ext, bitrate)
                 if f:
                     downloaded_files.append(f)
@@ -1048,6 +1107,8 @@ async def download_playlist(
                     album_meta=_album_meta(metadata, album, artist, album=album),
                     cover_ratio=cover_settings.get('ratio', '1:1') if cover_settings else '1:1',
                     cover_resolution=cover_settings.get('resolution', 'original') if cover_settings else 'original',
+                    cover_background=(cover_settings or {}).get('background', 'blur'),
+                    cover_blur=(cover_settings or {}).get('blur', 50),
                     add_chapters=True,
                     progress_callback=merge_progress,
                     crossfade=crossfade,
@@ -1125,90 +1186,74 @@ async def download_playlist(
                 tracks, album_folder, download_type, fmt, bitrate,
                 progress_callback,
                 download_id=download_id,
+                quality=quality,
             )
         else:
-            # With a partial selection, keep each track's original album position in
-            # the filename so picked tracks still sort alongside the rest of the
-            # album (autonumber would renumber them 1..N). Falls back to autonumber
-            # on platforms that don't report playlist_index.
-            number_field = (
-                '%(playlist_index,autonumber)03d'
-                # Cover+Audio looks each track's title up by this number, so
-                # it has to survive a skipped track.
-                if selected_indices or download_type == 'cover_audio'
-                else '%(autonumber)03d'
-            )
-            ydl_opts = get_ydl_opts(download_type, fmt, bitrate,
-                                      str(album_folder / f'{number_field} - %(title)s.%(ext)s'))
-            if selected_indices:
-                # Tell yt-dlp to fetch only the ticked tracks rather than the album.
-                ydl_opts['playlist_items'] = ','.join(str(i) for i in selected_indices)
-            else:
-                # The tracklist was capped at MAX_PLAYLIST_TRACKS when it was
-                # read; the download has to stop at the same place (BE-025).
-                ydl_opts['playlistend'] = settings.MAX_PLAYLIST_TRACKS
-            # One private, deleted or region-locked video must not abort the
-            # rest of the album. As a library yt-dlp raises on the first bad
-            # entry unless told otherwise — its CLI defaults to this (BE-020).
-            ydl_opts['ignoreerrors'] = 'only_download'
-            track_errors = _YdlErrorLog()
-            ydl_opts['logger'] = track_errors
+            # Each file is numbered by the song's place on the album, so a
+            # partial selection sorts alongside the rest and songs fetched side
+            # by side can't take each other's number.
+            numbers = selected_indices or list(range(
+                1, min(track_count or 0, settings.MAX_PLAYLIST_TRACKS) + 1))
+            workers = min(_parallel_tracks(metadata.get('platform')), len(numbers) or 1)
 
             loop = asyncio.get_running_loop()
-            completed = [0]
-            job_eta = JobEta()
-            weights = TrackWeights(tracks)
-
-            finished_ids = set()
+            position = {int(t.get('index') or n): n - 1 for n, t in enumerate(tracks, 1)}
+            progress = _AlbumProgress(tracks, track_count, progress_callback, loop, 95)
 
             def hook(d):
-                if not progress_callback or not loop.is_running():
-                    return
+                info = d.get('info_dict') or {}
+                number = info.get('playlist_index') or info.get('playlist_autonumber') or 1
+                i = position.get(number, number - 1)
                 if d['status'] == 'downloading':
-                    # Progress within the track yt-dlp is on right now, added to
-                    # the tracks already finished — otherwise the bar sits still
-                    # for the whole of every song.
-                    got = d.get('downloaded_bytes') or 0
-                    want = d.get('total_bytes') or d.get('total_bytes_estimate') or 0
-                    within = (got / want) if want else 0.0
-                    done = weights.fraction(completed[0], within)
-                    asyncio.run_coroutine_threadsafe(
-                        progress_callback(
-                            min(95, done * 95),
-                            f"Downloading {completed[0] + 1}/{track_count} tracks",
-                            speed=(d.get('_speed_str') or '').strip(),
-                            eta=job_eta.remaining_text(done),
-                        ),
-                        loop
-                    )
+                    progress.downloading(i, d)
                 elif d['status'] == 'finished':
-                    # yt-dlp reports 'finished' once per downloaded format, and
-                    # a video track is two (video + audio) — counting events
-                    # showed "Downloaded 4/2 tracks" and overran the bar.
-                    info = d.get('info_dict') or {}
-                    key = info.get('id') or info.get('webpage_url') or d.get('filename')
-                    if key in finished_ids:
-                        return
-                    finished_ids.add(key)
-                    completed[0] += 1
-                    done = weights.fraction(completed[0])
-                    asyncio.run_coroutine_threadsafe(
-                        progress_callback(
-                            min(95, done * 95),
-                            f"Downloaded {completed[0]}/{track_count} tracks",
-                            eta=job_eta.remaining_text(done),
-                        ),
-                        loop
-                    )
+                    progress.finish(i)
 
-            ydl_opts['progress_hooks'] = [hook, make_cancel_hook(download_id)]
-
-            def _download():
+            def _download(items: Optional[list], errors: _YdlErrorLog):
+                ydl_opts = get_ydl_opts(
+                    download_type, fmt, bitrate,
+                    str(album_folder / '%(playlist_index,autonumber)03d - %(title)s.%(ext)s'),
+                    quality=quality)
+                if items:
+                    ydl_opts['playlist_items'] = ','.join(str(n) for n in items)
+                else:
+                    # The tracklist was capped at MAX_PLAYLIST_TRACKS when it was
+                    # read; the download has to stop at the same place (BE-025).
+                    ydl_opts['playlistend'] = settings.MAX_PLAYLIST_TRACKS
+                # One private, deleted or region-locked video must not abort the
+                # rest of the album. As a library yt-dlp raises on the first bad
+                # entry unless told otherwise — its CLI defaults to this (BE-020).
+                ydl_opts['ignoreerrors'] = 'only_download'
+                ydl_opts['logger'] = errors
+                ydl_opts['progress_hooks'] = [hook, make_cancel_hook(download_id)]
                 with new_ydl(ydl_opts) as ydl:
                     ydl.download([url])
 
             _check_cancelled(download_id)
-            await loop.run_in_executor(None, _download)
+            track_errors = _YdlErrorLog()
+            if workers == 1:
+                await loop.run_in_executor(
+                    None, _download, selected_indices or None, track_errors)
+            else:
+                shares = [numbers[n::workers] for n in range(workers)]
+                logs = [_YdlErrorLog() for _ in shares]
+                results = await asyncio.gather(*[
+                    loop.run_in_executor(None, _download, share, log)
+                    for share, log in zip(shares, logs)
+                ], return_exceptions=True)
+                _check_cancelled(download_id)
+                failed = next((r for r in results if isinstance(r, BaseException)), None)
+                track_errors.messages = [m for log in logs for m in log.messages]
+                if failed or any('429' in m for m in track_errors.messages):
+                    # Too fast for the site: what's missing goes one by one.
+                    have = {f.name.partition(' - ')[0] for f in _album_media_files(album_folder)}
+                    missing = [n for n in numbers if f'{n:03d}' not in have]
+                    if missing:
+                        app_logger.warning(
+                            f"{len(missing)} track(s) refused side by side, retrying one by one")
+                        await asyncio.sleep(5)
+                        track_errors = _YdlErrorLog()
+                        await loop.run_in_executor(None, _download, missing, track_errors)
             _check_cancelled(download_id)
 
             if track_errors.messages:
@@ -1275,6 +1320,8 @@ async def download_playlist(
                         album_meta=meta,
                         cover_ratio=cs.get('ratio', '1:1'),
                         cover_resolution=cs.get('resolution', 'original'),
+                        cover_background=cs.get('background', 'blur'),
+                        cover_blur=cs.get('blur', 50),
                         add_chapters=False,
                         bitrate=bitrate,
                     )

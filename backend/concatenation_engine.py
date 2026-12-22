@@ -760,6 +760,8 @@ async def create_cover_audio_video(
     crossfade: bool = False,
     crossfade_duration: Optional[float] = None,
     bitrate: str = "",
+    cover_background: str = "blur",
+    cover_blur: int = 50,
 ) -> bool:
     if not audio_files or not cover_path:
         app_logger.error("create_cover_audio_video: missing audio_files or cover_path")
@@ -780,7 +782,10 @@ async def create_cover_audio_video(
         await progress_callback(5, "Processing cover image...")
 
     try:
-        processed_cover = await process_cover_image(cover_path, cover_ratio, cover_resolution)
+        processed_cover = await process_cover_image(
+            cover_path, cover_ratio, cover_resolution,
+            background=cover_background, blur=cover_blur,
+        )
         if not processed_cover or not os.path.exists(processed_cover):
             app_logger.warning("Cover image processing failed — using original")
             processed_cover = cover_path
@@ -875,7 +880,7 @@ async def create_cover_audio_video(
                 '-color_trc', 'bt709', '-color_range', 'tv',
                 # At 1 fps the default keyframe gap is over four minutes, and
                 # players can only jump to a keyframe when seeking.
-                '-g', str(max(1, round(settings.COVER_VIDEO_FPS * 5))),
+                '-g', str(max(1, round(settings.COVER_VIDEO_FPS * 10))),
                 *_cover_audio_codec(audio_for_merge, out_ext, bitrate),
                 '-map', '0:v:0', '-map', '1:a:0',
                 '-map_chapters', '-1',

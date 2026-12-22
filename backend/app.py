@@ -16,7 +16,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, StreamingResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
-from pydantic import BaseModel, field_validator, model_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 from backend.config import settings, validate_settings
 from backend.db_models import init_db, get_db, row_to_dict
@@ -244,6 +244,10 @@ class CoverSettings(BaseModel):
     ratio: Literal["1:1", "16:9", "9:16", "4:3", "original"] = "1:1"
     resolution: Literal["low", "medium", "high", "original"] = "original"
     output_format: Literal["mp4", "mkv", "webm"] = "mp4"
+    # What fills the frame around the cover: a blurred copy of it, or a colour
+    # taken from it. 50 is the usual softness.
+    background: Literal["blur", "color"] = "blur"
+    blur: int = Field(50, ge=5, le=100)
 
 
 _FORMATS_BY_TYPE = {
@@ -266,6 +270,8 @@ class DownloadRequest(BaseModel):
     cover_settings: Optional[CoverSettings] = None
     cover_id: Optional[str] = None
     include_description: bool = False
+    # Highest resolution for a real video. Covers always keep their own size.
+    quality: Literal["4320", "2160", "1440", "1080", "720", "480", "360"] = "1080"
     # 1-based positions in the validated tracklist. None/empty means every
     # track — only a partial selection needs to be sent.
     selected_tracks: Optional[List[int]] = None
@@ -340,13 +346,12 @@ class DownloadRequest(BaseModel):
 _AUDIO_ONLY_PLATFORMS = ('soundcloud', 'bandcamp')
 
 
-def _require_video_source(download_type: str, platform: str):
-    if download_type == 'video' and platform in _AUDIO_ONLY_PLATFORMS:
-        raise HTTPException(
-            400,
-            f"{platform.capitalize()} has no video to download. Choose "
-            "Cover + Audio to get a video made from the cover art.",
-        )
+def _use_cover_video(req: 'DownloadRequest', platform: str):
+    """A video from a site without videos is made from the cover art."""
+    if req.download_type == 'video' and platform in _AUDIO_ONLY_PLATFORMS:
+        req.download_type = 'cover_audio'
+        req.cover_settings = req.cover_settings or CoverSettings()
+        req.cover_settings.output_format = req.format
 
 
 class DiscographyRequest(BaseModel):
@@ -403,6 +408,8 @@ class CoverPreviewRequest(BaseModel):
     cover_id: Optional[str] = None
     ratio: str = "1:1"
     resolution: str = "original"
+    background: Literal["blur", "color"] = "blur"
+    blur: int = Field(50, ge=5, le=100)
 
     @field_validator("thumbnail_url")
     @classmethod
@@ -558,12 +565,40 @@ async def validate(req: ValidateRequest, request: Request):
         raise HTTPException(422, meta['error'])
 
     meta['platform'] = platform
+    # Looked up every time and never cached with the rest.
+    meta = {**meta, 'downloaded_before': _downloaded_before(req.url)}
     if meta.get('duration'):
         meta['duration_display'] = format_duration(meta['duration'])
     if meta.get('total_duration'):
         meta['total_duration_display'] = format_duration(meta['total_duration'])
 
     return meta
+
+
+def _downloaded_before(url: str) -> Optional[dict]:
+    """The last time this link was downloaded, however it was written."""
+    from backend.utils.validators import link_key
+    wanted = link_key(url)
+    db = get_db()
+    try:
+        rows = db.execute(
+            "SELECT h.url, h.format, h.completed_at, h.download_id, d.status, d.file_path "
+            "FROM history h LEFT JOIN downloads d ON d.id = h.download_id "
+            "ORDER BY h.completed_at DESC, h.id DESC"
+        ).fetchall()
+    finally:
+        db.close()
+    for row in rows:
+        if link_key(row['url'] or '') == wanted:
+            ready = (row['status'] == 'completed' and row['file_path']
+                     and Path(row['file_path']).exists())
+            return {
+                'format': row['format'],
+                'completed_at': row['completed_at'],
+                # Still on the server: it can be saved again without downloading.
+                'download_id': row['download_id'] if ready else None,
+            }
+    return None
 
 
 def _apply_track_selection(meta: dict, selected: Optional[List[int]]):
@@ -602,7 +637,7 @@ async def start_download(req: DownloadRequest, request: Request):
     is_valid, platform, error = validate_url(req.url, max_length=settings.MAX_URL_LENGTH)
     if not is_valid:
         raise HTTPException(400, error)
-    _require_video_source(req.download_type, platform)
+    _use_cover_video(req, platform)
 
     meta = await extract_metadata(req.url)
     if 'error' in meta:
@@ -623,6 +658,7 @@ async def start_download(req: DownloadRequest, request: Request):
         'crossfade': req.crossfade,
         'crossfade_duration': req.crossfade_duration,
         'metadata': meta,
+        'quality': req.quality,
         'cover_settings': cover_settings_dict,
         'cover_id': req.cover_id,
         'include_description': req.include_description,
@@ -695,7 +731,6 @@ async def start_discography_download(req: DiscographyDownloadRequest, request: R
             f"Too many albums selected (max {settings.MAX_DISCOGRAPHY_ALBUMS})"
         )
 
-    cover_settings_dict = req.cover_settings.dict() if req.cover_settings else None
     artist = base_meta.get('artist', '')
     batch_id = str(uuid.uuid4())
 
@@ -711,7 +746,7 @@ async def start_discography_download(req: DiscographyDownloadRequest, request: R
         if not is_valid:
             skipped.append({'url': album_url, 'reason': error})
             continue
-        _require_video_source(req.download_type, platform)
+        _use_cover_video(req, platform)
 
         title = (album.get('title') or '').strip() or album_url
         download_id = await enqueue_download({
@@ -722,7 +757,8 @@ async def start_discography_download(req: DiscographyDownloadRequest, request: R
             'concatenate': req.concatenate,
             'crossfade': req.crossfade,
             'crossfade_duration': req.crossfade_duration,
-            'cover_settings': cover_settings_dict,
+            'quality': req.quality,
+            'cover_settings': req.cover_settings.dict() if req.cover_settings else None,
             # A single uploaded cover can't stand in for a whole discography —
             # each album keeps its own artwork.
             'cover_id': None,
@@ -1382,6 +1418,19 @@ async def download_events(download_id: str, request: Request):
 async def cancel(download_id: str):
     ok = cancel_download(download_id)
     return {"cancelled": ok}
+
+
+@app.post("/api/download/{download_id}/retry", dependencies=[Depends(require_token)])
+async def retry(download_id: str, request: Request):
+    """Start a failed download again with exactly the options it had."""
+    ip = _get_client_ip(request)
+    if not _rate_check(ip, limit=_RL_LIMIT, window=_RL_WINDOW):
+        raise HTTPException(429, "Too many requests — please wait before trying again")
+    from backend.queue_manager import retry_download
+    result = await retry_download(download_id)
+    if not result:
+        raise HTTPException(404, "This download can't be retried. Start it again from its link.")
+    return result
 
 
 @app.post("/api/download/{download_id}/keep", dependencies=[Depends(require_token)])
@@ -2222,7 +2271,7 @@ def _sniff_image_mime(path: str) -> str:
 @app.post("/api/cover/preview", dependencies=[Depends(require_token)])
 async def cover_preview(req: CoverPreviewRequest, request: Request = None):
     from backend.image_processor import (
-        download_cover_image, process_cover_image, get_target_dimensions
+        download_cover_image, process_cover_image
     )
     ip = _get_client_ip(request) if request else "unknown"
     # The preview follows every shape and size change, so it is called often.
@@ -2254,8 +2303,8 @@ async def cover_preview(req: CoverPreviewRequest, request: Request = None):
         if not cover:
             raise HTTPException(400, "Could not download thumbnail")
 
-        processed = await process_cover_image(cover, req.ratio, req.resolution)
-        w, h = get_target_dimensions(req.ratio, req.resolution)
+        processed = await process_cover_image(
+            cover, req.ratio, req.resolution, background=req.background, blur=req.blur)
 
         import base64
         with open(processed, 'rb') as f:
@@ -2272,20 +2321,24 @@ async def cover_preview(req: CoverPreviewRequest, request: Request = None):
 
         size = os.path.getsize(processed)
 
-        # 'original' ratio or resolution skips the fixed-dim calc; read the
-        # actual dimensions back from the file so the preview shows real W×H.
-        if not w:
-            try:
-                from PIL import Image as _PILImage
-                with _PILImage.open(processed) as _im:
-                    w, h = _im.size
-            except Exception:
-                w, h = None, None
+        # Read back from the files, so the preview shows the real size and
+        # knows whether there is any background to choose.
+        w = h = None
+        padded = False
+        try:
+            from PIL import Image as _PILImage
+            with _PILImage.open(processed) as _im:
+                w, h = _im.size
+            with _PILImage.open(cover) as _im:
+                padded = abs(_im.width / _im.height - w / h) > 0.02 * w / h
+        except Exception:
+            pass
 
         return {
             'preview': f"data:{mime_type};base64,{b64}",
             'dimensions': f"{w}x{h}" if w else "original",
             'size': format_file_size(size),
+            'padded': padded,
         }
     finally:
         if tmp_path and os.path.exists(tmp_path):

@@ -57,7 +57,8 @@ def init_db():
             batch_id TEXT,
             collected_at TIMESTAMP,
             media_info TEXT,
-            youtube_url TEXT
+            youtube_url TEXT,
+            request TEXT
         );
 
         CREATE TABLE IF NOT EXISTS queue (
@@ -172,6 +173,11 @@ def init_db():
     # description.md
     if 'youtube_url' not in cols:
         db.execute("ALTER TABLE downloads ADD COLUMN youtube_url TEXT")
+
+    # Migration: everything a job was started with (JSON), so a failed one can
+    # be retried as it was. Cleared once the job succeeds.
+    if 'request' not in cols:
+        db.execute("ALTER TABLE downloads ADD COLUMN request TEXT")
 
     # Migration: drop legacy watched_urls table
     db.execute("DROP TABLE IF EXISTS watched_urls")

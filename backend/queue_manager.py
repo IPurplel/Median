@@ -2,6 +2,7 @@ import asyncio
 import uuid
 import json
 from datetime import datetime
+from pathlib import Path
 from typing import Dict, Optional, Any
 from backend.db_models import get_db, row_to_dict
 from backend.utils.ydl_opts_builder import explain_ydl_error, is_bot_check
@@ -18,7 +19,7 @@ from backend.config import settings
 UPDATABLE_COLUMNS = frozenset({
     'status', 'progress', 'speed', 'eta', 'file_path',
     'file_size', 'error_message', 'warnings', 'lyrics', 'media_info',
-    'youtube_url',
+    'youtube_url', 'request',
 })
 
 # Failures a second attempt can never fix — retrying them just re-downloads
@@ -151,6 +152,7 @@ def update_download_status(
         updates['media_info'] = json.dumps(media_info)
     if status == 'completed':
         updates["completed_at"] = "datetime('now')"
+        updates['request'] = None   # nothing left to retry
     if status in ('completed', 'error', 'cancelled', 'cleaned'):
         # Nothing is still being estimated once the job has stopped — leaving
         # the last figure behind would show "2m 30s left" next to "Done".
@@ -399,6 +401,7 @@ async def _run_download(download_id: str, download_params: dict):
     download_type = download_params['download_type']
     fmt = download_params['format']
     bitrate = download_params.get('bitrate', '')
+    quality = download_params.get('quality', '')
     metadata = download_params['metadata']
     concatenate = download_params.get('concatenate', False)
     cover_settings = download_params.get('cover_settings')
@@ -505,6 +508,7 @@ async def _run_download(download_id: str, download_params: dict):
                     crossfade_duration=crossfade_duration,
                     download_id=download_id,
                     selected_indices=selected_indices,
+                    quality=quality,
                 )
             return await download_single(
                 download_url, download_type, fmt, bitrate, metadata,
@@ -512,6 +516,7 @@ async def _run_download(download_id: str, download_params: dict):
                 cover_settings=cover_settings,
                 cover_id=cover_id,
                 download_id=download_id,
+                quality=quality,
             )
 
         async def _verify(result):
@@ -576,8 +581,23 @@ async def _run_download(download_id: str, download_params: dict):
                 app_logger.warning(f"Lyrics fetch failed (non-fatal): {e}")
 
         # Embed the lyrics into the media tags too (USLT / ©lyr / LYRICS)
-        # so music players display them per song.
-        if lyrics and result.get('file_path'):
+        # so music players display them per song. A cover video also gets them
+        # as a subtitle track when timed lyrics exist.
+        if download_type == 'cover_audio' and result.get('file_path'):
+            try:
+                from backend.utils.synced_lyrics import add_lyrics_to_download
+                await progress_callback(99, "Adding lyrics...", speed='', eta='')
+                tagged = await asyncio.get_running_loop().run_in_executor(
+                    None, add_lyrics_to_download, result['file_path'], metadata, lyrics,
+                )
+                if tagged:
+                    app_logger.info(f"Lyrics added to {tagged} video(s)")
+                    done = Path(result['file_path'])
+                    if done.is_file():
+                        result['file_size'] = done.stat().st_size
+            except Exception as e:
+                app_logger.warning(f"Adding lyrics failed (non-fatal): {e}")
+        elif lyrics and result.get('file_path'):
             try:
                 from backend.utils.tag_writer import embed_lyrics_into_download
                 tagged = await loop.run_in_executor(
@@ -731,11 +751,45 @@ async def enqueue_download(download_params: dict) -> str:
         keep_file=download_params.get('keep_file', False),
     )
 
+    db = get_db()
+    try:
+        db.execute("UPDATE downloads SET request = ? WHERE id = ?",
+                   (json.dumps(download_params, default=str), download_id))
+        db.commit()
+    finally:
+        db.close()
+
     task = asyncio.create_task(process_download(download_id, download_params))
     active_downloads[download_id] = task
 
     app_logger.info(f"Enqueued: {download_id[:8]} - {metadata.get('title', download_params['url'])}")
     return download_id
+
+
+async def retry_download(download_id: str) -> Optional[dict]:
+    """Queue a failed download again as it was. None when it can't be."""
+    db = get_db()
+    try:
+        # Claimed in one step, so two clicks don't start it twice.
+        row = db.execute(
+            "SELECT request, batch_id, title, artist FROM downloads "
+            "WHERE id = ? AND status = 'error' AND request IS NOT NULL", (download_id,)
+        ).fetchone()
+        if not row:
+            return None
+        claimed = db.execute(
+            # The new job takes the old one's place in its discography.
+            "UPDATE downloads SET request = NULL, batch_id = NULL "
+            "WHERE id = ? AND request IS NOT NULL", (download_id,)
+        ).rowcount
+        db.commit()
+    finally:
+        db.close()
+    if not claimed:
+        return None
+    new_id = await enqueue_download(json.loads(row['request']))
+    return {'download_id': new_id, 'title': row['title'], 'artist': row['artist'],
+            'batch_id': row['batch_id']}
 
 
 def detect_platform_from_params(params: dict) -> str:

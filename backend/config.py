@@ -112,6 +112,14 @@ class Settings(BaseSettings):
     # Crossfade ("Merge into single file" blend between adjacent tracks).
     # Crossfade forces a re-encode (incompatible with the -c copy fast path),
     # so the concat timeouts above apply to it too.
+    # Songs downloaded at the same time for one SoundCloud or Bandcamp album.
+    # YouTube always goes one by one: more trips its bot check.
+    ALBUM_PARALLEL_TRACKS: int = 3
+
+    # Look up timed lyrics on lrclib.net for videos made from cover art. Sends
+    # the artist, title, album and length of each song.
+    LYRICS_LOOKUP: bool = True
+
     CROSSFADE_DURATION: float = 2.0          # default overlap seconds
     CROSSFADE_MIN_DURATION: float = 0.5      # UI/clamp floor
     CROSSFADE_MAX_DURATION: float = 12.0     # UI/clamp ceiling

@@ -4,7 +4,7 @@ import hashlib
 import asyncio
 from pathlib import Path
 from typing import Optional, Tuple
-from PIL import Image, ImageFilter
+from PIL import Image, ImageChops, ImageFilter
 from backend.config import settings
 from backend.logger import app_logger
 
@@ -116,20 +116,21 @@ def get_target_dimensions(ratio: str, resolution: str) -> Tuple[int, int]:
     return w, h
 
 
-def get_cache_key(image_path: str, ratio: str, resolution: str) -> str:
+def get_cache_key(image_path: str, ratio: str, resolution: str,
+                  background: str = 'blur', blur: int = 50) -> str:
     try:
         h = hashlib.md5()
         # Bump when rendering changes, so covers cached by an older version
         # aren't served for it.
-        h.update(b'v2')
-        h.update(str(settings.BLURRY_PADDING_ENABLED).encode())
+        h.update(b'v3')
+        h.update(f'{settings.BLURRY_PADDING_ENABLED}|{background}|{blur}|'.encode())
         h.update(ratio.encode())
         h.update(resolution.encode())
         with open(image_path, 'rb') as f:
-            h.update(f.read(65536))
+            h.update(f.read())
         return h.hexdigest()
     except Exception:
-        key = f"{image_path}|{ratio}|{resolution}"
+        key = f"{image_path}|{ratio}|{resolution}|{background}|{blur}"
         return hashlib.md5(key.encode()).hexdigest()
 
 
@@ -158,7 +159,9 @@ async def process_cover_image(
     image_path: str,
     ratio: str = "1:1",
     resolution: str = "medium",
-    use_cache: bool = True
+    use_cache: bool = True,
+    background: str = 'blur',
+    blur: int = 50,
 ) -> Optional[str]:
     # Validate ratio/resolution against known values so unknown keys don't crash
     if ratio not in RATIO_MAP and ratio != 'original':
@@ -177,7 +180,7 @@ async def process_cover_image(
     if resolution == 'original' and ratio == 'original':
         return image_path
 
-    cache_key = get_cache_key(image_path, ratio, resolution)
+    cache_key = get_cache_key(image_path, ratio, resolution, background, blur)
     cache_path = COVER_CACHE_DIR / f"{cache_key}.jpg"
 
     if use_cache and cache_path.exists():
@@ -189,7 +192,7 @@ async def process_cover_image(
         result = await loop.run_in_executor(
             None,
             _process_image_sync,
-            image_path, ratio, resolution, str(cache_path)
+            image_path, ratio, resolution, str(cache_path), background, blur
         )
         # Prune old entries after adding a new one
         await loop.run_in_executor(None, _prune_cover_cache)
@@ -225,7 +228,9 @@ def _process_image_sync(
     image_path: str,
     ratio: str,
     resolution: str,
-    output_path: str
+    output_path: str,
+    background: str = 'blur',
+    blur: int = 50,
 ) -> str:
     with Image.open(image_path) as img:
         if img.width * img.height > 25_000_000:
@@ -235,30 +240,12 @@ def _process_image_sync(
         img = img.convert('RGB')
 
         if ratio == 'original':
-            # Source aspect is preserved. Pick output dims so the chosen
-            # resolution is always honored:
-            #  - source larger than the box on any axis -> downscale to fit
-            #    (no padding; output may be smaller than the box).
-            #  - source smaller-or-equal on both axes -> upscale to fit and
-            #    fill any aspect gap with blurry padding, so output matches
-            #    the requested resolution exactly. Same blurry-pixel
-            #    behavior as the fixed-ratio paths.
-            base_w, base_h = RESOLUTION_MAP.get(resolution, (1280, 720))
-            base_w = max(2, base_w - (base_w % 2))
-            base_h = max(2, base_h - (base_h % 2))
-            fit_scale = min(base_w / orig_w, base_h / orig_h)
-            if fit_scale < 1.0:
-                new_w = max(2, int(orig_w * fit_scale))
-                new_h = max(2, int(orig_h * fit_scale))
-                new_w -= new_w % 2
-                new_h -= new_h % 2
-                result = img.resize((new_w, new_h), Image.LANCZOS)
-            elif orig_w == base_w and orig_h == base_h:
+            # Same shape, and no larger than the chosen resolution. A smaller
+            # cover keeps its own size: enlarging it only makes it soft.
+            new_w, new_h = _within_box(orig_w, orig_h, *RESOLUTION_MAP[resolution])
+            if (new_w, new_h) == (orig_w, orig_h):
                 return image_path
-            elif settings.BLURRY_PADDING_ENABLED:
-                result = _apply_blurry_padding(img, base_w, base_h)
-            else:
-                return image_path
+            result = img.resize((new_w, new_h), Image.LANCZOS)
             _save_render(result, output_path)
             app_logger.debug(f"Cover processed (original ratio): {output_path}")
             return output_path
@@ -266,36 +253,36 @@ def _process_image_sync(
         orig_ratio = orig_w / orig_h
         r_w, r_h = parse_ratio(ratio)
 
-        if resolution == 'original':
-            if settings.BLURRY_PADDING_ENABLED:
-                # The canvas grows around the cover, which keeps its own
-                # resolution. It used to be cut to fit inside the cover, so a
-                # 640px square went into a 16:9 frame at only 360px (blurry).
-                target_w, target_h = _enclosing_canvas(orig_w, orig_h, r_w, r_h)
-            else:
-                # Cropping: the largest area of this ratio inside the source.
-                target_w = min(orig_w, int(orig_h * r_w / r_h))
-                target_h = min(orig_h, int(orig_w * r_h / r_w))
-                target_w = max(2, target_w - (target_w % 2))
-                target_h = max(2, target_h - (target_h % 2))
+        if settings.BLURRY_PADDING_ENABLED:
+            # The canvas grows around the cover, which keeps its own
+            # resolution. It used to be cut to fit inside the cover, so a
+            # 640px square went into a 16:9 frame at only 360px (blurry).
+            target_w, target_h = _enclosing_canvas(orig_w, orig_h, r_w, r_h)
         else:
-            target_w, target_h = get_target_dimensions(ratio, resolution)
-            if target_w is None:
-                return image_path
+            # Cropping: the largest area of this ratio inside the source.
+            target_w = min(orig_w, int(orig_h * r_w / r_h))
+            target_h = min(orig_h, int(orig_w * r_h / r_w))
+            target_w = max(2, target_w - (target_w % 2))
+            target_h = max(2, target_h - (target_h % 2))
+        if resolution != 'original':
+            # The resolution is a ceiling, for the same reason as above.
+            limit_w, limit_h = get_target_dimensions(ratio, resolution)
+            if target_w > limit_w:
+                target_w, target_h = limit_w, limit_h
 
         target_ratio = r_w / r_h
 
         ratio_diff = abs(orig_ratio - target_ratio) / target_ratio
 
         if ratio_diff < 0.01:
-            # Already this shape: at 'original' keep its own pixels.
-            if resolution == 'original':
+            # Already this shape: unless it has to shrink, keep its own pixels.
+            if target_w >= orig_w - 1:
                 target_w, target_h = orig_w - orig_w % 2, orig_h - orig_h % 2
                 result = img.crop((0, 0, target_w, target_h))
             else:
                 result = img.resize((target_w, target_h), Image.LANCZOS)
         elif settings.BLURRY_PADDING_ENABLED:
-            result = _apply_blurry_padding(img, target_w, target_h)
+            result = _pad_cover(img, target_w, target_h, background, blur)
         else:
             result = _center_crop(img, target_w, target_h)
 
@@ -304,16 +291,59 @@ def _process_image_sync(
         return output_path
 
 
-def _apply_blurry_padding(img, target_w: int, target_h: int):
-    # The backdrop fills the canvas by cropping, not stretching. It is blurred
-    # small and scaled up: the result looks the same and takes a fraction of
-    # the time. The radius is for a 1080p canvas and scales with the size, so
-    # the softness looks alike at every resolution.
-    small = 8
-    bw, bh = max(2, target_w // small), max(2, target_h // small)
-    radius = settings.BLURRY_PADDING_BLUR_RADIUS * min(target_w, target_h) / 1080 / small
-    bg = _center_crop(img, bw, bh).filter(ImageFilter.GaussianBlur(radius=radius))
-    bg = bg.resize((target_w, target_h), Image.BICUBIC)
+def _within_box(w: int, h: int, box_w: int, box_h: int) -> Tuple[int, int]:
+    """Size that fits a landscape box (or its portrait turn), never larger."""
+    if h > w:
+        box_w, box_h = box_h, box_w
+    # A square is measured by its side, the way 1080p names the short edge.
+    scale = min(1.0, max(box_w, box_h) / max(w, h), min(box_w, box_h) / min(w, h))
+    nw, nh = int(w * scale), int(h * scale)
+    return max(2, nw - nw % 2), max(2, nh - nh % 2)
+
+
+def _cover_color(img) -> Tuple[int, int, int]:
+    """The colour the cover is mostly made of, leaning towards vivid ones.
+
+    A plain count would answer black or white for most covers, even when one
+    strong colour is what people see in them.
+    """
+    small = img.resize((96, 96), Image.BILINEAR).quantize(12, method=Image.Quantize.MEDIANCUT)
+    palette = small.getpalette()
+    best, best_score = (0, 0, 0), -1.0
+    for count, index in small.getcolors():
+        r, g, b = palette[index * 3:index * 3 + 3]
+        vivid = (max(r, g, b) - min(r, g, b)) / 255
+        score = count * (0.35 + vivid)
+        if score > best_score:
+            best, best_score = (r, g, b), score
+    return best
+
+
+def _blurred_backdrop(img, w: int, h: int, blur: int):
+    # Fills the canvas by cropping, not stretching. It is blurred small and
+    # scaled up: the result looks the same and takes a fraction of the time.
+    # The radius is for a 1080p canvas and scales with the size, so the
+    # softness looks alike at every resolution. A light blur keeps more
+    # detail, so it is worked out at a larger size.
+    radius = settings.BLURRY_PADDING_BLUR_RADIUS * (blur / 50) * min(w, h) / 1080
+    small = 8 if radius >= 16 else 4 if radius >= 8 else 2 if radius >= 4 else 1
+    bg = _center_crop(img, max(2, w // small), max(2, h // small))
+    bg = bg.filter(ImageFilter.GaussianBlur(radius=radius / small))
+    if small > 1:
+        bg = bg.resize((w, h), Image.BICUBIC)
+    # Smooth gradients turn into visible steps in 8-bit video. A trace of
+    # grain, too fine to see, breaks the steps up.
+    grain = Image.effect_noise((w, h), 1)
+    grain = Image.merge('RGB', (grain, grain, grain))
+    return ImageChops.add(bg, grain, scale=1, offset=-128)
+
+
+def _pad_cover(img, target_w: int, target_h: int, background: str = 'blur', blur: int = 50):
+    """The whole cover, sharp, on a canvas filled from its own colours."""
+    if background == 'color':
+        bg = Image.new('RGB', (target_w, target_h), _cover_color(img))
+    else:
+        bg = _blurred_backdrop(img, target_w, target_h, blur)
 
     img_ratio = img.width / img.height
     target_ratio = target_w / target_h

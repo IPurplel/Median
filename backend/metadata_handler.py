@@ -2,6 +2,7 @@ import asyncio
 import json
 import re
 from typing import Optional, Dict, Any
+from yt_dlp.utils import FormatSorter
 from backend.utils.cache_manager import metadata_cache
 from backend.utils.validators import detect_platform, is_playlist_url
 from backend.logger import app_logger
@@ -427,22 +428,34 @@ def _best_thumbnail(info: dict) -> str:
     return upgrade_thumbnail_url(info.get('thumbnail') or '')
 
 
+def _nearest_height(fmt: dict) -> int:
+    """The name a format's size goes by: 1920x800 is still 1080p."""
+    w, h = fmt.get('width') or 0, fmt.get('height') or 0
+    if not w or not h or (fmt.get('vcodec') or 'none') == 'none':
+        return 0
+    named = max(min(w, h), max(w, h) * 9 / 16)
+    return next((t for t in (4320, 2160, 1440, 1080, 720, 480, 360) if named >= t * 0.95), 0)
+
+
 def _predict_outputs(info: dict) -> dict:
     """What each choice would download, for the preview before downloading.
 
     Asks yt-dlp's own selector with the options the download will use, so the
     preview can't promise something else. Keyed by '<type>:<format>'.
     """
-    from backend.utils.ydl_opts_builder import get_ydl_opts
+    from backend.utils.ydl_opts_builder import VIDEO_HEIGHTS, get_ydl_opts
 
     formats = [f for f in (info.get('formats') or []) if f]
     if not formats:
         return {}
     has_video = any((f.get('vcodec') or 'none') != 'none' for f in formats)
-    choices = [('audio', 'mp3'), ('cover_audio', 'mp4'),
-               ('cover_audio', 'mkv'), ('cover_audio', 'webm')]
+    choices = [('audio', 'mp3', ''), ('cover_audio', 'mp4', ''),
+               ('cover_audio', 'mkv', ''), ('cover_audio', 'webm', '')]
     if has_video:
-        choices += [('video', 'mp4'), ('video', 'mkv'), ('video', 'webm')]
+        # Only resolutions this video really has.
+        heights = {_nearest_height(f) for f in formats} & set(VIDEO_HEIGHTS)
+        choices += [('video', fmt, str(h)) for fmt in ('mp4', 'mkv', 'webm')
+                    for h in sorted(heights, reverse=True)]
     ctx = {
         'formats': formats,
         'has_merged_format': any(
@@ -454,10 +467,13 @@ def _predict_outputs(info: dict) -> dict:
     duration = info.get('duration') or 0
     out = {}
     with new_ydl({'quiet': True, 'no_warnings': True}) as ydl:
-        for kind, fmt in choices:
+        for kind, fmt, height in choices:
             try:
-                spec = get_ydl_opts(kind, fmt, '', 'x')['format']
-                picked = next(iter(ydl.build_format_selector(spec)(ctx)), None)
+                opts = get_ydl_opts(kind, fmt, '', 'x', quality=height)
+                ydl.params['format_sort'] = opts.get('format_sort') or []
+                ctx['formats'] = sorted(
+                    formats, key=FormatSorter(ydl, []).calculate_preference)
+                picked = next(iter(ydl.build_format_selector(opts['format'])(ctx)), None)
             except Exception as e:
                 app_logger.debug(f"Format preview failed for {kind}/{fmt}: {e}")
                 continue
@@ -481,7 +497,7 @@ def _predict_outputs(info: dict) -> dict:
                 entry.update(width=picked.get('width'), height=picked.get('height'),
                              fps=picked.get('fps'),
                              vcodec=(picked.get('vcodec') or '').split('.')[0])
-            out[f'{kind}:{fmt}'] = entry
+            out[f'{kind}:{fmt}:{height}' if height else f'{kind}:{fmt}'] = entry
     return out
 
 

@@ -1,5 +1,5 @@
 import os
-from typing import Optional, Callable
+from typing import Optional, Callable, Union
 from backend.config import settings
 from backend.utils.validators import ORIGINAL_BITRATE
 
@@ -61,6 +61,16 @@ FORMAT_EXT_MAP = {
     'opus': 'webm',
 }
 
+DEFAULT_VIDEO_HEIGHT = 1080
+VIDEO_HEIGHTS = (4320, 2160, 1440, 1080, 720, 480, 360)
+
+
+def video_height(quality) -> int:
+    """The chosen resolution as a number; 1080 when none was chosen."""
+    digits = ''.join(c for c in str(quality or '') if c.isdigit())
+    return int(digits) if digits else DEFAULT_VIDEO_HEIGHT
+
+
 def cover_container(fmt: str, cover_settings: Optional[dict] = None) -> str:
     """The video container a Cover+Audio job produces.
 
@@ -82,7 +92,8 @@ def get_ydl_opts(
     fmt: str,
     bitrate: str,
     output_template: str,
-    progress_hook: Optional[Callable] = None
+    progress_hook: Optional[Callable] = None,
+    quality: Union[str, int] = '',
 ) -> dict:
     opts = {
         'quiet': True,
@@ -179,6 +190,22 @@ def get_ydl_opts(
             else:
                 opts['format'] = f'{avc}+bestaudio[ext=m4a]/bestvideo[ext=mp4]+bestaudio[ext=m4a]/bestvideo[ext=mp4]+bestaudio/best[ext=mp4]/best'
             opts['merge_output_format'] = 'mp4'
+
+        # The resolution is a ceiling: the nearest one below it is taken when
+        # the video doesn't have it. `res` is the short side, so a vertical
+        # video is measured the same way.
+        height = video_height(quality)
+        opts['format_sort'] = [f'res:{height}', 'fps', 'hdr:sdr']
+        if fmt == 'mp4':
+            opts['format_sort'] += ['vext:mp4', 'vcodec:h264']
+            if height > 1080:
+                # YouTube has no H.264 above 1080p, so insisting on it would
+                # quietly hand back 1080p.
+                limit = f'[abr<={bitrate_val}]' if bitrate_val else ''
+                opts['format'] = (
+                    f'bestvideo+bestaudio[ext=m4a]{limit}/bestvideo+bestaudio[ext=m4a]'
+                    '/bestvideo+bestaudio/best'
+                )
 
         # Embed the thumbnail as cover art: mp4 carries it in the covr atom,
         # mkv as a 'cover.jpg' attachment. WebM cannot hold embedded images at
