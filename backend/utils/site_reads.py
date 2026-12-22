@@ -53,8 +53,8 @@ class _Shelf:
 
 _results = _Shelf(400)   # what an extractor returned for one address
 _pages = _Shelf(60)      # Bandcamp pages, as text
-_reading = {}            # address -> lock, so two readers don't both fetch it
-_reading_guard = threading.Lock()
+# So two readers of one address don't both fetch it.
+_reading = [threading.Lock() for _ in range(64)]
 
 
 def forget_reads():
@@ -77,19 +77,13 @@ def _tralbum(page: str) -> dict:
 def bandcamp_page(url: str, fetch) -> str:
     """A Bandcamp page as text: the one read earlier, or `fetch()`'s."""
     url = clean_url(url)
-    with _reading_guard:
-        lock = _reading.setdefault(url, threading.Lock())
-    try:
-        with lock:
-            page = _pages.get(url)
-            if page is None:
-                page = fetch() or ''
-                if _tralbum(page):
-                    _pages.put(url, page)
-            return page
-    finally:
-        with _reading_guard:
-            _reading.pop(url, None)
+    with _reading[hash(url) % len(_reading)]:
+        page = _pages.get(url)
+        if page is None:
+            page = fetch() or ''
+            if _tralbum(page):
+                _pages.put(url, page)
+        return page
 
 
 def songs_without_lyrics(album_url: str) -> set:
@@ -152,10 +146,17 @@ def _songs_from_album(ie, album_url: str, page: str) -> tuple:
     return songs, complete
 
 
-# Of the many files a free download offers, the ones worth having: lossless,
-# and the two that are already what people choose. Asking for each takes a
-# request, and makes Bandcamp prepare the file.
-_FREE_FILES = ('flac', 'mp3-320', 'aac-hi')
+def _free_files(ydl, downloading: bool) -> tuple:
+    """Which files of a free download to ask for: the one this job will take.
+
+    Bandcamp offers ten, and yt-dlp asks for the address of each: six seconds a
+    song. get_ydl_opts names the MP3 or AAC when that is what was chosen. While
+    a link is only being checked, the choice is still open.
+    """
+    if not downloading:
+        return 'flac', 'mp3-320', 'aac-hi'
+    chosen = str(ydl.params.get('format') or '')
+    return (next((f for f in ('mp3-320', 'aac-hi') if f in chosen), 'flac'),)
 
 
 def share_reads(ydl):
@@ -172,7 +173,7 @@ def share_reads(ydl):
         if key not in ready:
             ie = find(key)
             if key in ('Bandcamp', 'BandcampAlbum'):
-                _read_pages_once(ie)
+                _read_pages_once(ie, _free_files(ydl, downloading))
             if key in ('Bandcamp', 'BandcampAlbum', 'Soundcloud', 'SoundcloudSet', 'Youtube'):
                 _remember_results(ie, key, downloading)
             ready[key] = ie
@@ -180,7 +181,7 @@ def share_reads(ydl):
     ydl.get_info_extractor = finder
 
 
-def _read_pages_once(ie):
+def _read_pages_once(ie, free_files: tuple):
     download, read_json = ie._download_webpage, ie._download_json
 
     def page(url, *args, **kwargs):
@@ -190,9 +191,13 @@ def _read_pages_once(ie):
 
     def file_address(url, video_id, note=None, *args, **kwargs):
         wanted = re.fullmatch(r'Downloading (\S+) JSON', note or '')
-        if '/statdownload/' in url and wanted and wanted.group(1) not in _FREE_FILES:
+        if '/statdownload/' not in url or not wanted:
+            return read_json(url, video_id, note, *args, **kwargs)
+        if wanted.group(1) not in free_files:
             return None
-        return read_json(url, video_id, note, *args, **kwargs)
+        # Without it the song would quietly come in stream quality.
+        return (read_json(url, video_id, note, *args, **kwargs)
+                or read_json(url, video_id, note, *args, **kwargs))
 
     ie._download_webpage, ie._download_json = page, file_address
 

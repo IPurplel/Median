@@ -10,6 +10,7 @@ import json
 import re
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
+from typing import Callable
 
 from backend.logger import app_logger
 from backend.utils.site_reads import bandcamp_page, clean_url, songs_without_lyrics
@@ -38,7 +39,8 @@ def _track_page_lyrics(url: str) -> str:
     return (trackinfo[0].get('lyrics') or '').strip()
 
 
-def fetch_bandcamp_lyrics(metadata: dict) -> list:
+def fetch_bandcamp_lyrics(metadata: dict,
+                          cancelled: Callable[[], bool] = lambda: False) -> list:
     """[{'title', 'lyrics'}] for every track that has lyrics; [] when none.
 
     Works for both albums (per-track page URLs from the playlist metadata)
@@ -65,7 +67,7 @@ def fetch_bandcamp_lyrics(metadata: dict) -> list:
 
     def fetch(entry):
         url = entry['url']
-        if 'bandcamp.com' not in url or not url.startswith('http'):
+        if cancelled() or 'bandcamp.com' not in url or not url.startswith('http'):
             return ''
         try:
             return _track_page_lyrics(url)

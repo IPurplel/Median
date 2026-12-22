@@ -1,4 +1,5 @@
 import asyncio
+import threading
 import uuid
 import json
 from datetime import datetime
@@ -448,17 +449,16 @@ def _remember_in_request(download_id: str, key: str, value):
         db.close()
 
 
-async def _find_words(download_id: str, metadata: dict, download_type: str) -> tuple:
+async def _find_words(metadata: dict, timed: bool, stop: threading.Event) -> tuple:
     """(Bandcamp's lyrics, the band's YouTube link, timed lyrics per song).
 
     Runs beside the download, which doesn't wait for it until the end. Nothing
-    here can fail the job.
+    here can fail the job, and `stop` ends it when the job is over.
     """
     from backend.utils.lyrics_fetcher import fetch_bandcamp_lyrics, fetch_bandcamp_youtube
     from backend.utils.synced_lyrics import look_up_songs
 
     loop = asyncio.get_running_loop()
-    cancelled = _cancel_event(download_id)
 
     async def run(wanted, empty, look, *args):
         if not wanted:
@@ -471,10 +471,9 @@ async def _find_words(download_id: str, metadata: dict, download_type: str) -> t
 
     bandcamp = metadata.get('platform') == 'bandcamp'
     return await asyncio.gather(
-        run(bandcamp, None, fetch_bandcamp_lyrics, metadata),
+        run(bandcamp, None, fetch_bandcamp_lyrics, metadata, stop.is_set),
         run(bandcamp, '', fetch_bandcamp_youtube, metadata),
-        run(download_type == 'cover_audio', None, look_up_songs, metadata,
-            lambda: bool(cancelled and cancelled.is_set())),
+        run(timed, None, look_up_songs, metadata, stop.is_set),
     )
 
 
@@ -494,6 +493,7 @@ async def _run_download(download_id: str, download_params: dict):
     edits = download_params.get('edits')
     skip_segments = bool(download_params.get('skip_segments'))
     finding_words = None
+    words_stop = threading.Event()
     # The folder a restart left behind. Used once, because its name can belong
     # to another download as soon as it is gone.
     left_behind = [download_params.pop('partial_folder', None) or '']
@@ -589,8 +589,12 @@ async def _run_download(download_id: str, download_params: dict):
         # After matching, which has to search for the names the site gave.
         metadata = apply_edits(metadata, edits)
         is_playlist = metadata.get('is_playlist', False)
-        finding_words = asyncio.create_task(
-            _find_words(download_id, metadata, download_type))
+        # Timed lyrics are matched by length. Where the download is what tells
+        # the length, they are looked up after it instead.
+        lengths_known = not skip_segments and (not is_playlist or all(
+            t.get('duration') for t in metadata.get('tracks') or []))
+        finding_words = asyncio.create_task(_find_words(
+            metadata, download_type == 'cover_audio' and lengths_known, words_stop))
 
         async def _attempt():
             if is_playlist:
@@ -764,6 +768,7 @@ async def _run_download(download_id: str, download_params: dict):
         download_states[download_id]['error_message'] = error_msg
         app_logger.error(f"Download error [{download_id[:8]}]: {error_msg}")
     finally:
+        words_stop.set()
         if finding_words:
             finding_words.cancel()
         discard_temp_entries(download_id)

@@ -2,6 +2,7 @@ import os
 import re
 import hashlib
 import asyncio
+import uuid
 from pathlib import Path
 from typing import Optional, Tuple
 from PIL import Image, ImageChops, ImageFilter
@@ -222,7 +223,13 @@ def _enclosing_canvas(w: int, h: int, r_w: int, r_h: int) -> Tuple[int, int]:
 def _save_render(img, output_path: str):
     # 4:4:4: these are encoded to video next, which halves colour detail
     # itself. Doing it twice is what smears red text and thin outlines.
-    img.save(output_path, 'JPEG', quality=95, subsampling=0)
+    # Written beside and moved over, so nobody reads half a picture.
+    part = f'{output_path}.{uuid.uuid4().hex}.part.jpg'
+    try:
+        img.save(part, 'JPEG', quality=95, subsampling=0)
+        os.replace(part, output_path)
+    finally:
+        Path(part).unlink(missing_ok=True)
 
 
 def _process_image_sync(

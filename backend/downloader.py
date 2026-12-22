@@ -20,7 +20,9 @@ from backend.concatenation_engine import (
     concatenate_audio, concatenate_video, create_cover_audio_video,
     attach_cover_to_mkv,
 )
-from backend.image_processor import download_cover_image, save_cover_as
+from backend.image_processor import (
+    download_cover_image, process_cover_image, save_cover_as,
+)
 from backend.logger import app_logger
 from backend.utils.site_reads import forget_reads
 from backend.utils.ydl_opts_builder import (
@@ -1407,6 +1409,11 @@ async def download_playlist(
                 int(t.get('index') or n): (t.get('title') or '').strip()
                 for n, t in enumerate(tracks, 1)
             }
+            if audio_files:
+                # Once here, so the songs all find it ready.
+                await process_cover_image(
+                    cover_path, cs.get('ratio', '1:1'), cs.get('resolution', 'original'),
+                    background=cs.get('background', 'blur'), blur=cs.get('blur', 50))
             failed = []
             made = 0
             slots = asyncio.Semaphore(_parallel_renders())

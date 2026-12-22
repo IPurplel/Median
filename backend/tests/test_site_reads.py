@@ -108,3 +108,22 @@ def test_free_files_are_taken_in_the_format_that_was_chosen(kind, fmt, bitrate, 
     with new_ydl({**QUIET, 'format': get_ydl_opts(kind, fmt, bitrate, 'x')['format'], 'simulate': True}) as ydl:
         got = ydl.process_video_result({'id': '1', 'title': 't', 'formats': formats}, download=False)
     assert got['format_id'] == want
+
+
+@pytest.mark.parametrize('fmt,bitrate,want', [('mp3', '320', 'mp3-320'), ('aac', '256', 'aac-hi'),
+                                              ('mp3', 'original', 'flac')])
+def test_only_the_chosen_free_file_is_asked_for(fmt, bitrate, want):
+    asked = []
+
+    class Site:
+        _download_webpage = None
+
+        def _download_json(self, url, video_id, note=None, *a, **k):
+            asked.append(note)
+            return {'retry_url': url} if len(asked) > 1 else None   # refused at first
+    ie = Site()
+    with new_ydl({**QUIET, 'format': get_ydl_opts('audio', fmt, bitrate, 'x')['format']}) as ydl:
+        site_reads._read_pages_once(ie, site_reads._free_files(ydl, True))
+    got = [f for f in ('mp3-320', 'wav', 'falac', 'aac-hi', 'flac')
+           if ie._download_json('https://x/statdownload/y', '1', f'Downloading {f} JSON')]
+    assert got == [want] and asked == [f'Downloading {want} JSON'] * 2
