@@ -136,6 +136,24 @@
             <div class="meta-title" id="meta-title"></div>
             <div class="meta-album" id="meta-album"></div>
             <div class="meta-sub" id="meta-sub"></div>
+            <div class="meta-actions">
+              <button type="button" class="link-btn" id="btn-edit" aria-expanded="false" aria-controls="edit-form">Edit names</button>
+              <button type="button" class="link-btn hidden" id="btn-follow">Follow this artist</button>
+            </div>
+            <form class="edit-form hidden" id="edit-form" autocomplete="off">
+              <div class="edit-grid">
+                <label>Band <input type="text" name="artist" maxlength="300"></label>
+                <label id="edit-title-field">Song <input type="text" name="title" maxlength="300"></label>
+                <label>Album <input type="text" name="album" maxlength="300"></label>
+                <label class="edit-year">Year <input type="text" name="year" inputmode="numeric" pattern="\d{4}" maxlength="4" title="Four digits, like 2024"></label>
+              </div>
+              <div class="edit-tracks hidden" id="edit-tracks"></div>
+              <p class="edit-hint">Used in the tags, the file names and description.md.</p>
+              <div class="edit-actions">
+                <button type="submit" class="btn-secondary btn-sm">Save names</button>
+                <button type="button" class="link-btn" id="edit-reset">Use the site’s names</button>
+              </div>
+            </form>
             <dl class="output-facts hidden" id="output-facts" aria-live="polite"></dl>
             <div class="tracks-head hidden" id="tracks-head">
               <span class="tracks-status" id="tracks-status"></span>
@@ -345,6 +363,8 @@
             <button type="button" class="dl-btn hidden" id="before-save">Save that file</button>
           </div>
 
+          <div class="before-note hidden" id="space-note" role="status"></div>
+
           <!-- DOWNLOAD BUTTON -->
           <button class="btn-download" id="btn-download">
             <svg viewBox="0 0 20 20" fill="currentColor"><path fill-rule="evenodd" d="M3 17a1 1 0 011-1h12a1 1 0 110 2H4a1 1 0 01-1-1zm3.293-7.707a1 1 0 011.414 0L9 10.586V3a1 1 0 112 0v7.586l1.293-1.293a1 1 0 111.414 1.414l-3 3a1 1 0 01-1.414 0l-3-3a1 1 0 010-1.414z" clip-rule="evenodd"/></svg>
@@ -357,6 +377,35 @@
       <section class="active-section hidden" id="active-section">
         <h2 class="section-title">Active Downloads</h2>
         <div class="downloads-list" id="active-downloads-list"></div>
+      </section>
+
+      <!-- STORAGE AND UPDATES -->
+      <section class="server-status hidden" id="server-status">
+        <div class="disk-row">
+          <span id="disk-text"></span>
+          <div class="disk-bar" aria-hidden="true"><i id="disk-fill"></i></div>
+        </div>
+        <div class="before-note hidden" id="disk-warning" role="status">
+          <span>The server is almost out of space. Downloads can fail when it is full.</span>
+          <button type="button" class="dl-btn" id="disk-clean">Free up space</button>
+        </div>
+        <div class="before-note hidden" id="ytdlp-note" role="status">
+          <span id="ytdlp-text"></span>
+          <button type="button" class="dl-btn" id="ytdlp-dismiss">Hide</button>
+        </div>
+      </section>
+
+      <!-- FOLLOWED ARTISTS -->
+      <section class="panel-section full-width" id="follows-panel">
+        <div class="panel-header collapsed" data-panel="follows">
+          <svg viewBox="0 0 20 20" fill="currentColor"><path d="M9.05 2.93c.3-.92 1.6-.92 1.9 0l1.36 4.18h4.4c.96 0 1.37 1.24.59 1.81l-3.56 2.59 1.36 4.18c.3.92-.76 1.69-1.54 1.12L10 14.22l-3.56 2.59c-.78.57-1.84-.2-1.54-1.12l1.36-4.18L2.7 8.92c-.78-.57-.37-1.81.59-1.81h4.4l1.36-4.18z"/></svg>
+          Followed artists
+          <span class="panel-badge hidden" id="follows-badge"></span>
+          <svg class="chevron" viewBox="0 0 20 20" fill="currentColor"><path fill-rule="evenodd" d="M5.293 7.293a1 1 0 011.414 0L10 10.586l3.293-3.293a1 1 0 111.414 1.414l-4 4a1 1 0 01-1.414 0l-4-4a1 1 0 010-1.414z" clip-rule="evenodd"/></svg>
+        </div>
+        <div class="panel-body" id="follows-body">
+          <div id="follows-list"></div>
+        </div>
       </section>
 
       <!-- QUEUE -->
@@ -461,6 +510,7 @@
           <div class="step-num">5</div>
           <div class="step-content">
             <strong>Pick the songs you want</strong>
+            <p>Something spelled wrong? <em>Edit names</em> in the preview changes the band, album, year and song names before you download. Your version goes into the tags, the file names and <code>description.md</code>. Leave it closed and nothing changes.</p>
             <p>For an album or playlist, every track is listed with a tick box — untick any song you don't want and it won't be downloaded. <em>Select all</em> / <em>Deselect all</em> is there for quick changes, and the counter above the list shows how many are picked. Leaving everything ticked downloads the whole album as usual. Picked songs keep their original album track numbers in the filename (choose tracks 2, 5 and 6 and you get <em>002</em>, <em>005</em>, <em>006</em>), so they still sort correctly next to the rest of the album.</p>
           </div>
         </div>
@@ -503,6 +553,7 @@
           <div class="step-num">11</div>
           <div class="step-content">
             <strong>History, queue &amp; themes</strong>
+            <p><em>Follow this artist</em> on a Bandcamp preview adds the band to <em>Followed artists</em>. Median looks for new albums every few hours and tells you. Turn on <em>Download new albums</em> for a band and they are also downloaded by themselves, with the choices the form has at that moment, and kept until you delete them.</p>
             <p>If a download fails, <em>Retry</em> runs it again with the same options. The bell button tells you when a download finishes, even from another tab. The <em>History</em> panel lists past downloads — a ⬇ button appears next to a song's name while its file is still on the server, so you can grab it again. The sun/moon button switches dark/light mode, and the palette button next to it cycles through six extra color themes — one click per theme, wrapping back to the original at the end.</p>
           </div>
         </div>
@@ -519,5 +570,8 @@
   <script src="/components/output.js"></script>
   <script src="/app.js"></script>
   <script src="/components/links.js"></script>
+  <script src="/components/edit.js"></script>
+  <script src="/components/follows.js"></script>
+  <script src="/components/status.js"></script>
 </body>
 </html>

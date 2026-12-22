@@ -38,7 +38,10 @@ Supports **YouTube**, **SoundCloud**, **Bandcamp**, and **Spotify**\* — runs e
 | 💾 **Backups** | One-click backup and restore |
 | 🧹 **Auto-cleanup** | Files deleted after a configurable interval · mark files as "Keep" to exempt · discography batches are held until you collect the zip, then removed minutes later · a **Clean now** button frees everything immediately when the disk fills up, optionally including files Median has no record of, and always leaving in-progress downloads alone |
 | 🔔 **Notifications** | Optional browser notification when a download finishes (needs `localhost` or HTTPS) |
-| 🔄 **Reproducible updates** | yt-dlp is pinned in the image — `docker compose build --pull` picks up a new release |
+| ✏️ **Edit Names** | Correct the band, album, year and song names before downloading · used in the tags, file names and `description.md` |
+| ⭐ **Follow Artists** | Median checks followed Bandcamp artists for new albums and tells you · automatic download can be switched on per artist |
+| 💽 **Storage** | Free space on the server, with a warning before it runs out |
+| 🔄 **Reproducible updates** | yt-dlp is part of the image · Median says when a newer one is out, and `docker compose build --no-cache median && docker compose up -d` installs it |
 | 🔒 **Optional Auth** | Protect your instance with a bearer token |
 
 ---
@@ -96,6 +99,8 @@ All options live in `.env`. None are required — the defaults are production-re
 | `PORT` | `8080` | External port served by nginx |
 | `MEDIAN_NAME` | `median` | Container name; change it to run two copies side by side |
 | `ALBUM_PARALLEL_TRACKS` | `3` | Songs downloaded at once for one SoundCloud or Bandcamp album |
+| `FOLLOW_CHECK_HOURS` | `6` | How often followed artists are checked for new albums |
+| `YTDLP_UPDATE_CHECK` | `true` | Ask PyPI once a day whether a newer yt-dlp is out |
 | `LYRICS_LOOKUP` | `true` | Look up timed lyrics on lrclib.net for cover videos. Sends each song's artist, title, album and length |
 | `UPLOAD_FOLDER` | `/app/downloads` | Where downloaded files are stored |
 | `BACKUP_FOLDER` | `/app/backups` | Where backup ZIPs are stored |
@@ -289,6 +294,10 @@ The full API is served at `/api/`. Key endpoints:
 | `GET` | `/api/downloads/status?ids=` | Poll many downloads in one request (used by discography batches) |
 | `GET` | `/api/download/{id}/events` | Server-sent events stream for live progress |
 | `POST` | `/api/download/{id}/retry` | Queue a failed download again with the same options |
+| `GET` | `/api/follows` | Followed artists and their new albums |
+| `POST` | `/api/follows` | Follow the artist behind a Bandcamp link |
+| `POST` | `/api/follows/{id}/auto` · `/check` · `/dismiss` | Automatic download on or off · look now · take new albums off the list |
+| `DELETE` | `/api/follows/{id}` | Stop following |
 | `POST` | `/api/download/{id}/keep` | Mark a file to skip auto-cleanup |
 | `GET` | `/api/cleanup/preview` | How many files and how much space a manual cleanup would free |
 | `POST` | `/api/cleanup/now` | Delete every finished download immediately (skips anything still downloading) · `?include_orphans=true` also removes files Median has no record of |

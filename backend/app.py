@@ -8,7 +8,7 @@ import secrets
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Optional, List, Literal
+from typing import Dict, Optional, List, Literal
 
 import aiohttp
 from fastapi import FastAPI, HTTPException, BackgroundTasks, Query, Security, Depends, UploadFile, File, Request
@@ -18,6 +18,7 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from pydantic import BaseModel, Field, field_validator, model_validator
 
+from backend import follows
 from backend.config import settings, validate_settings
 from backend.db_models import init_db, get_db, row_to_dict
 from backend.logger import app_logger
@@ -27,10 +28,12 @@ from backend.queue_manager import (
 )
 from backend.backup_manager import create_backup, get_backup_list, delete_backup
 from backend.scheduler import start_scheduler
+from backend.utils.edits import apply_edits
 from backend.utils.validators import validate_url, is_valid_uuid, validate_bitrate
 from backend.utils.file_organizer import format_file_size, format_duration
 from backend.utils.ffmpeg_handler import is_ffmpeg_available
 from backend.utils.ydl_opts_builder import cookies_file, cover_container
+from backend.utils.ytdlp_update import available_update
 
 # ── Auth ──────────────────────────────────────────────────────────────────────
 
@@ -259,6 +262,32 @@ _FORMATS_BY_TYPE = {
 }
 
 
+class MetadataEdits(BaseModel):
+    """Names corrected by hand. Empty ones keep what the site says."""
+    artist: str = Field("", max_length=300)
+    album: str = Field("", max_length=300)
+    title: str = Field("", max_length=300)
+    year: str = Field("", pattern=r"^(\d{4})?$")
+    # Song names by their number on the album.
+    tracks: Dict[int, str] = {}
+
+    @field_validator("artist", "album", "title", mode="before")
+    @classmethod
+    def tidy(cls, v):
+        return _one_line(v)
+
+    @field_validator("tracks")
+    @classmethod
+    def tidy_tracks(cls, v):
+        if len(v) > settings.MAX_PLAYLIST_TRACKS:
+            raise ValueError("Too many song names")
+        return {n: name for n, raw in v.items() if (name := _one_line(raw)[:300])}
+
+
+def _one_line(v) -> str:
+    return re.sub(r"[\x00-\x1f\x7f]+", " ", str(v or "")).strip()
+
+
 class DownloadRequest(BaseModel):
     url: str
     download_type: Literal["audio", "video", "cover_audio"]
@@ -275,6 +304,7 @@ class DownloadRequest(BaseModel):
     # 1-based positions in the validated tracklist. None/empty means every
     # track — only a partial selection needs to be sent.
     selected_tracks: Optional[List[int]] = None
+    edits: Optional[MetadataEdits] = None
 
     @field_validator("url")
     @classmethod
@@ -467,6 +497,11 @@ def _youtube_challenge_stack() -> tuple:
 
 # ── Endpoints ─────────────────────────────────────────────────────────────────
 
+def _disk_low(free: int, total: int) -> bool:
+    """Under a tenth left, or under 5 GB on a disk where a tenth is a lot."""
+    return free < min(total * 0.1, 5 * 1024**3)
+
+
 @app.get("/api/health")
 async def health():
     import shutil
@@ -506,7 +541,11 @@ async def health():
         "ffmpeg": is_ffmpeg_available(),
         "db": db_ok,
         "disk_free_gb": round(disk.free / (1024**3), 2) if disk else 0,
+        "disk_free": disk.free if disk else 0,
+        "disk_total": disk.total if disk else 0,
+        "disk_low": bool(disk) and _disk_low(disk.free, disk.total),
         "yt_dlp_version": yt_dlp_version,
+        "yt_dlp_update": available_update(),
         "ejs_available": ejs_available,
         "js_runtime": js_runtime,
         "js_runtime_available": js_runtime_available,
@@ -646,6 +685,9 @@ async def start_download(req: DownloadRequest, request: Request):
     meta['platform'] = platform
 
     meta, selected_indices = _apply_track_selection(meta, req.selected_tracks)
+    edits = req.edits.model_dump() if req.edits else None
+    if not any((edits or {}).values()):
+        edits = None
 
     cover_settings_dict = req.cover_settings.dict() if req.cover_settings else None
 
@@ -663,14 +705,89 @@ async def start_download(req: DownloadRequest, request: Request):
         'cover_id': req.cover_id,
         'include_description': req.include_description,
         'selected_indices': selected_indices,
+        'edits': edits,
     })
 
+    shown = apply_edits(meta, edits)
     return {
         'download_id': download_id,
         'status': 'queued',
-        'title': meta.get('title', ''),
-        'artist': meta.get('artist', ''),
+        'title': shown.get('title', ''),
+        'artist': shown.get('artist', ''),
     }
+
+
+class FollowRequest(BaseModel):
+    url: str
+
+
+class FollowAutoRequest(BaseModel):
+    auto_download: bool
+    # The form's choices when it was switched on.
+    options: Optional[DownloadRequest] = None
+
+
+class FollowDismissRequest(BaseModel):
+    url: str = ""
+
+
+def _follow_or_404(result):
+    if result is None:
+        raise HTTPException(404, "This artist is not followed any more")
+    return result
+
+
+@app.get("/api/follows")
+async def get_follows():
+    return {'follows': follows.list_follows(), 'every_hours': settings.FOLLOW_CHECK_HOURS}
+
+
+@app.post("/api/follows", dependencies=[Depends(require_token)])
+async def add_follow(req: FollowRequest, request: Request):
+    if not _rate_check(_get_client_ip(request), limit=_RL_LIMIT, window=_RL_WINDOW):
+        raise HTTPException(429, "Too many requests — please wait before trying again")
+    is_valid, platform, error = validate_url(req.url, max_length=settings.MAX_URL_LENGTH)
+    if not is_valid:
+        raise HTTPException(400, error)
+    from backend.discography import artist_pages
+    if platform not in follows.FOLLOWABLE or not artist_pages(req.url):
+        raise HTTPException(400, "Only Bandcamp artists can be followed for now")
+    meta = await extract_metadata(req.url)
+    try:
+        return await follows.follow(req.url, platform, meta.get('artist') or '')
+    except follows.PageUnreachable as e:
+        raise HTTPException(502, str(e))
+
+
+@app.post("/api/follows/{follow_id}/auto", dependencies=[Depends(require_token)])
+async def set_follow_auto(follow_id: str, req: FollowAutoRequest):
+    options = None
+    if req.auto_download:
+        if not req.options:
+            raise HTTPException(400, "Choose what to download first")
+        _use_cover_video(req.options, 'bandcamp')
+        options = req.options.model_dump(
+            exclude={'url', 'cover_id', 'selected_tracks', 'edits'})
+    return _follow_or_404(follows.set_auto(follow_id, req.auto_download, options))
+
+
+@app.post("/api/follows/{follow_id}/check", dependencies=[Depends(require_token)])
+async def check_follow(follow_id: str, request: Request):
+    if not _rate_check(_get_client_ip(request), limit=_RL_LIMIT, window=_RL_WINDOW):
+        raise HTTPException(429, "Too many requests — please wait before trying again")
+    return _follow_or_404(await follows.check(follow_id))
+
+
+@app.post("/api/follows/{follow_id}/dismiss", dependencies=[Depends(require_token)])
+async def dismiss_follow(follow_id: str, req: FollowDismissRequest):
+    return _follow_or_404(follows.dismiss(follow_id, req.url))
+
+
+@app.delete("/api/follows/{follow_id}", dependencies=[Depends(require_token)])
+async def delete_follow(follow_id: str):
+    if not follows.unfollow(follow_id):
+        raise HTTPException(404, "This artist is not followed any more")
+    return {'ok': True}
 
 
 @app.post("/api/discography")
@@ -1495,6 +1612,8 @@ _PLATFORM_LABELS = {'youtube': 'YouTube', 'soundcloud': 'SoundCloud', 'bandcamp'
 def _format_release_date(raw) -> str:
     """YYYYMMDD → 'March 14, 2011' (the way Bandcamp displays it)."""
     digits = ''.join(c for c in str(raw or '') if c.isdigit())
+    if len(digits) == 4:
+        return digits   # only the year is known, when it was corrected by hand
     if len(digits) < 8:
         return ''
     try:

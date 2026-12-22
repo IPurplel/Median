@@ -267,6 +267,8 @@ async function validateURL() {
 
 // ── RENDER META ───────────────────────────────────────────────────────────────
 function renderMeta(meta) {
+  resetEdits();
+  syncFollowButton();
   resetDiscographyUI();
   setFrame('', '');
   const thumbEl = $('#meta-thumbnail');
@@ -311,26 +313,7 @@ function renderMeta(meta) {
     thumbEl.style.display = 'none';
   }
 
-  // Artist — show prominently, empty string hides the element
-  const artist = (meta.artist || '').trim();
-  const artistEl = $('#meta-artist');
-  artistEl.textContent = artist && artist !== 'Unknown' ? artist : '';
-
-  // Title — for playlists this is the album/playlist name
-  $('#meta-title').textContent = meta.title || '';
-
-  // Album — for playlists show "Album by Artist", for single tracks show album if available
-  const albumEl = $('#meta-album');
-  if (meta.is_playlist) {
-    // Artist next to album name: "by Artist Name" shown under the album title
-    albumEl.textContent = artist ? `by ${artist}` : '';
-    albumEl.style.display = artist ? '' : 'none';
-  } else {
-    // Single track: show album name if it exists
-    const album = (meta.album || '').trim();
-    albumEl.textContent = album ? `from "${album}"` : '';
-    albumEl.style.display = album ? '' : 'none';
-  }
+  showNames(meta);
 
   $('#meta-platform-badge').textContent = (meta.platform || '').charAt(0).toUpperCase() + (meta.platform || '').slice(1);
 
@@ -398,6 +381,30 @@ function renderMeta(meta) {
     $('#before-text').textContent = beforeText(before);
     $('#before-save').classList.toggle('hidden', !before.download_id);
     $('#before-save').onclick = () => downloadFile(before.download_id);
+  }
+}
+
+// Band, title and album at the top of the preview.
+function showNames(meta) {
+  // Artist — show prominently, empty string hides the element
+  const artist = (meta.artist || '').trim();
+  const artistEl = $('#meta-artist');
+  artistEl.textContent = artist && artist !== 'Unknown' ? artist : '';
+
+  // Title — for playlists this is the album/playlist name
+  $('#meta-title').textContent = meta.title || '';
+
+  // Album — for playlists show "Album by Artist", for single tracks show album if available
+  const albumEl = $('#meta-album');
+  if (meta.is_playlist) {
+    // Artist next to album name: "by Artist Name" shown under the album title
+    albumEl.textContent = artist ? `by ${artist}` : '';
+    albumEl.style.display = artist ? '' : 'none';
+  } else {
+    // Single track: show album name if it exists
+    const album = (meta.album || '').trim();
+    albumEl.textContent = album ? `from "${album}"` : '';
+    albumEl.style.display = album ? '' : 'none';
   }
 }
 
@@ -469,6 +476,13 @@ function updateOutput() {
   box.innerHTML = facts.map(([name, value]) =>
     `<div><dt>${name}</dt><dd title="${escHtml(value)}">${escHtml(value)}</dd></div>`).join('');
   box.classList.remove('hidden');
+
+  // Making the file needs room for the source beside the result.
+  const tight = !wantsDiscography && out.size && diskFree && out.size * 2 > diskFree;
+  $('#space-note').classList.toggle('hidden', !tight);
+  if (tight) {
+    $('#space-note').textContent = `This may not fit: it needs about ${fmtSize(out.size * 2)} while it is made, and the server has ${fmtSize(diskFree)} free.`;
+  }
 }
 
 // The exact frame the video will show, rendered by the server with the same
@@ -943,6 +957,7 @@ async function startDownload() {
       cover_settings: currentDownloadType === 'cover_audio' ? currentCoverSettings : null,
       cover_id: currentDownloadType === 'cover_audio' ? customCoverId : null,
       include_description: $('#description-toggle')?.checked || false,
+      edits: currentEdits,
     };
 
     if (body.cover_id) submittedCoverIds.add(body.cover_id);
@@ -1853,6 +1868,7 @@ $('#btn-cleanup')?.addEventListener('click', async () => {
     );
     const extra = r.orphans_removed
       ? `, ${r.orphans_removed} unrecognised file(s)` : '';
+    loadServerStatus();
     toast(`Freed ${r.freed} — removed ${r.removed} download(s)${extra}`, 'success', 6000);
 
     // Reflect the emptied server in whatever panels are open

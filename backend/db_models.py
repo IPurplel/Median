@@ -110,6 +110,22 @@ def init_db():
             date_range TEXT
         );
 
+        -- known: album links already seen; fresh: new ones not dismissed yet;
+        -- options: what automatic downloads are made with (all JSON)
+        CREATE TABLE IF NOT EXISTS follows (
+            id TEXT PRIMARY KEY,
+            platform TEXT,
+            artist TEXT,
+            page_url TEXT UNIQUE,
+            auto_download INTEGER DEFAULT 0,
+            options TEXT,
+            known TEXT,
+            fresh TEXT,
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            checked_at TIMESTAMP,
+            error TEXT
+        );
+
         CREATE INDEX IF NOT EXISTS idx_downloads_status ON downloads(status);
         CREATE INDEX IF NOT EXISTS idx_downloads_created ON downloads(created_at);
         CREATE INDEX IF NOT EXISTS idx_history_completed ON history(completed_at);

@@ -116,6 +116,12 @@ class Settings(BaseSettings):
     # YouTube always goes one by one: more trips its bot check.
     ALBUM_PARALLEL_TRACKS: int = 3
 
+    # How often followed artists are checked for new albums.
+    FOLLOW_CHECK_HOURS: int = 6
+
+    # Ask PyPI once a day whether a newer yt-dlp is out.
+    YTDLP_UPDATE_CHECK: bool = True
+
     # Look up timed lyrics on lrclib.net for videos made from cover art. Sends
     # the artist, title, album and length of each song.
     LYRICS_LOOKUP: bool = True

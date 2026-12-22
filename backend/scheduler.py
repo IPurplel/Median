@@ -364,6 +364,11 @@ async def prune_history():
         db.close()
 
 
+async def check_ytdlp():
+    from backend.utils.ytdlp_update import check_latest
+    await asyncio.get_running_loop().run_in_executor(None, check_latest)
+
+
 def start_scheduler():
     scheduler.add_job(
         cleanup_old_downloads,
@@ -433,6 +438,25 @@ def start_scheduler():
         id='prune_history',
         replace_existing=True
     )
+
+    from backend.follows import check_due
+    scheduler.add_job(
+        check_due,
+        # Each artist has its own clock; this only looks who is due.
+        IntervalTrigger(minutes=15),
+        id='check_follows',
+        replace_existing=True,
+        next_run_time=datetime.now(timezone.utc) + timedelta(minutes=1),
+    )
+
+    if settings.YTDLP_UPDATE_CHECK:
+        scheduler.add_job(
+            check_ytdlp,
+            IntervalTrigger(days=1),
+            id='check_ytdlp',
+            replace_existing=True,
+            next_run_time=datetime.now(timezone.utc),
+        )
 
     scheduler.start()
     app_logger.info("Scheduler started with all background jobs")

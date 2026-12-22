@@ -15,6 +15,7 @@ from backend.downloader import (
 from backend.metadata_handler import extract_metadata
 from backend.logger import app_logger
 from backend.config import settings
+from backend.utils.edits import apply_edits, apply_edits_to_files
 
 UPDATABLE_COLUMNS = frozenset({
     'status', 'progress', 'speed', 'eta', 'file_path',
@@ -410,7 +411,9 @@ async def _run_download(download_id: str, download_params: dict):
     crossfade = download_params.get('crossfade', False)
     crossfade_duration = download_params.get('crossfade_duration')
     selected_indices = download_params.get('selected_indices')
+    edits = download_params.get('edits')
 
+    shown = apply_edits(metadata, edits)
     download_states[download_id] = {
         'id': download_id,
         'status': 'downloading',
@@ -422,8 +425,8 @@ async def _run_download(download_id: str, download_params: dict):
         'is_playlist': bool(metadata.get('is_playlist')),
         'is_concatenated': bool(concatenate),
         'source': download_params.get('source', 'manual'),
-        'title': metadata.get('title', ''),
-        'artist': metadata.get('artist', ''),
+        'title': shown.get('title', ''),
+        'artist': shown.get('artist', ''),
         'format': fmt,
         'download_type': download_type,
         'thumbnail_url': metadata.get('thumbnail', ''),
@@ -495,6 +498,8 @@ async def _run_download(download_id: str, download_params: dict):
                 'message': '',
             })
 
+        # After matching, which has to search for the names the site gave.
+        metadata = apply_edits(metadata, edits)
         is_playlist = metadata.get('is_playlist', False)
 
         async def _attempt():
@@ -521,6 +526,9 @@ async def _run_download(download_id: str, download_params: dict):
             )
 
         async def _verify(result):
+            if edits:
+                await asyncio.get_running_loop().run_in_executor(
+                    None, apply_edits_to_files, result, metadata, edits, download_type)
             info, notes = await asyncio.get_running_loop().run_in_executor(
                 None, verify_delivery, result, download_type, fmt, cover_settings
             )
@@ -746,7 +754,7 @@ async def enqueue_download(download_params: dict) -> str:
         download_type=download_params['download_type'],
         fmt=download_params['format'],
         bitrate=download_params.get('bitrate', ''),
-        metadata=metadata,
+        metadata=apply_edits(metadata, download_params.get('edits')),
         concatenate=download_params.get('concatenate', False),
         cover_settings=download_params.get('cover_settings'),
         source=download_params.get('source', 'manual'),

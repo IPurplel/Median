@@ -71,6 +71,29 @@ def write_tags(
         return False
 
 
+def retag_container(file_path: str, **fields) -> bool:
+    """Set tags in an MKV or WebM, which mutagen can't write, by copying the
+    streams into a new file. Empty fields are left as they are."""
+    from backend.utils.ffmpeg_handler import run_ffmpeg
+    names = {'year': 'date'}
+    tags = [arg for key, value in fields.items() if value
+            for arg in ('-metadata', f'{names.get(key, key)}={value}')]
+    if not tags:
+        return False
+    path = Path(file_path)
+    work = path.with_name(f'.retag_{path.stem[:80]}{path.suffix}')
+    try:
+        code, _, stderr = run_ffmpeg(
+            ['-i', file_path, '-map', '0', '-c', 'copy', *tags, '-y', str(work)], timeout=600)
+        if code != 0 or not work.is_file() or not work.stat().st_size:
+            app_logger.warning(f"Could not tag {path.name}: {stderr[-300:]}")
+            return False
+        work.replace(path)
+        return True
+    finally:
+        work.unlink(missing_ok=True)
+
+
 def write_lyrics(file_path: str, lyrics: str) -> bool:
     """Embed unsynchronized lyrics into a media file's tags. Returns True on success.
 
