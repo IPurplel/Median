@@ -768,11 +768,13 @@ def _album_media_files(folder: Path) -> list:
 def _parallel_tracks(platform: str) -> int:
     """How many songs of one album to fetch at the same time.
 
-    SoundCloud and Bandcamp allow a few. YouTube answers parallel requests with
-    its bot check, which then blocks everything from this address.
+    YouTube gets fewer than SoundCloud and Bandcamp: it answers an address that
+    asks for too much with its bot check, which then blocks everything.
     """
     if platform in ('soundcloud', 'bandcamp'):
         return max(1, settings.ALBUM_PARALLEL_TRACKS)
+    if platform in ('youtube', 'spotify'):
+        return max(1, settings.YOUTUBE_PARALLEL_TRACKS)
     return 1
 
 
@@ -908,17 +910,15 @@ async def _download_each_track(
 
     Returns [(track, file_path)] for the tracks that succeeded, in album order.
     """
-    import yt_dlp
+    from yt_dlp.utils import DownloadCancelled
 
-    loop = asyncio.get_running_loop()
     total = len(tracks)
-    results = []
-    job_eta = JobEta()
-    # Longer songs take proportionally longer, so progress is measured in
-    # playing time rather than track count.
-    weights = TrackWeights(tracks)
+    progress = _AlbumProgress(tracks, total, progress_callback,
+                              asyncio.get_running_loop(), 95)
+    slots = asyncio.Semaphore(_parallel_tracks('youtube'))
+    refused = []   # the bot check, once YouTube has answered with it
 
-    for position, track in enumerate(tracks):
+    async def fetch(position: int, track: dict):
         track_url = track.get('url') or ''
         title = track.get('title') or f'Track {position + 1}'
         if not track_url:
@@ -926,81 +926,68 @@ async def _download_each_track(
                 progress_callback,
                 f"No source found for \"{title}\" — skipped"
             )
-            continue
-
-        if progress_callback:
-            done = weights.fraction(position)
-            await progress_callback(
-                done * 95,
-                f"Downloading track {position + 1}/{total}...",
-                eta=job_eta.remaining_text(done),
-            )
+            return None
 
         # Keep the track's own album position, so a partial selection still
         # sorts correctly against the complete album.
         number = int(track.get('index') or position + 1)
         stem = str(album_folder / f"{number:03d} - {sanitize_filename(title)}")
-
         if number in (finished or {}):
-            results.append((track, str(finished[number])))
-            continue
+            progress.finish(position)
+            return track, str(finished[number])
 
-        # Report inside the current track as well as between tracks, so a long
-        # song doesn't leave the bar frozen and the estimate going stale.
-        def track_hook(d, _pos=position, _title=title):
-            if d.get('status') != 'downloading' or not progress_callback:
-                return
-            got = d.get('downloaded_bytes') or 0
-            want = d.get('total_bytes') or d.get('total_bytes_estimate') or 0
-            within = (got / want) if want else 0.0
-            done = weights.fraction(_pos, within)
-            if loop.is_running():
-                asyncio.run_coroutine_threadsafe(
-                    progress_callback(
-                        done * 95,
-                        f"Downloading track {_pos + 1}/{total}...",
-                        speed=(d.get('_speed_str') or '').strip(),
-                        eta=job_eta.remaining_text(done),
-                    ),
-                    loop,
-                )
+        def track_hook(d):
+            if d.get('status') == 'downloading':
+                progress.downloading(position, d)
 
         ydl_opts = get_ydl_opts(
             download_type, fmt, bitrate, stem + '.%(ext)s', track_hook, quality=quality,
             skip_segments=skip_segments,
         )
-
         sources = [track_url] + list(track.get('url_alternatives') or [])
-        try:
-            await _fetch_with_fallback(
-                sources, ydl_opts, f"Track {number} ({title})",
-                download_id=download_id,
-            )
-        except Exception as e:
-            from yt_dlp.utils import DownloadCancelled as _DC
-            if isinstance(e, _DC):
-                raise
-            if is_bot_check(e):
-                # Every later track would be refused the same way. Keep what
-                # already downloaded; with nothing, fail with the real cause
-                # rather than "no media files" (BE-039).
-                if not results:
-                    raise
-                await _warn(
-                    progress_callback,
-                    f"{total - position} track(s) skipped: {explain_ydl_error(str(e))}",
+        async with slots:
+            if refused:
+                return None
+            try:
+                await _fetch_with_fallback(
+                    sources, ydl_opts, f"Track {number} ({title})",
+                    download_id=download_id,
                 )
-                break
-            # Already logged per attempt. One unobtainable track is reported
-            # below as a skip — it must not abandon the rest of the album.
-            pass
+            except DownloadCancelled:
+                raise
+            except Exception as e:
+                if is_bot_check(e):
+                    # Every later track would be refused the same way (BE-039).
+                    refused.append(e)
+                    return None
+                # Already logged per attempt. One unobtainable track is reported
+                # below as a skip — it must not abandon the rest of the album.
 
         found = _find_output(stem, download_type, FORMAT_EXT_MAP.get(fmt, fmt), bitrate)
+        progress.finish(position)
         if found:
-            results.append((track, found))
-        else:
-            await _warn(progress_callback, f"\"{title}\" failed to download — skipped")
+            return track, found
+        await _warn(progress_callback, f"\"{title}\" failed to download — skipped")
+        return None
 
+    # Every one is waited for, also after a cancel, so none is left writing
+    # into a folder that is being removed.
+    outcomes = await asyncio.gather(
+        *[fetch(n, t) for n, t in enumerate(tracks)], return_exceptions=True)
+    for outcome in outcomes:
+        if isinstance(outcome, BaseException):
+            raise outcome
+    results = [o for o in outcomes if o]
+    if refused:
+        # Keep what already downloaded; with nothing, fail with the real cause
+        # rather than "no media files".
+        if not results:
+            raise refused[0]
+        asked = sum(1 for t in tracks if t.get('url'))
+        await _warn(
+            progress_callback,
+            f"{asked - len(results)} track(s) skipped: {explain_ydl_error(str(refused[0]))}",
+        )
     return results
 
 
@@ -1364,8 +1351,9 @@ async def download_playlist(
                 _check_cancelled(download_id)
                 failed = any(isinstance(r, BaseException) for r in results)
                 track_errors.messages = [m for log in logs for m in log.messages]
-                if failed or any(not _is_permanently_gone(m) and not is_bot_check(m)
-                                 for m in track_errors.messages):
+                blocked = any(is_bot_check(m) for m in track_errors.messages)
+                if not blocked and (failed or any(
+                        not _is_permanently_gone(m) for m in track_errors.messages)):
                     # Too fast for the site, or an address that ran out: what's
                     # missing is asked for anew, one by one.
                     have = {f.name.partition(' - ')[0] for f in _album_media_files(album_folder)}

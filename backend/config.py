@@ -113,8 +113,9 @@ class Settings(BaseSettings):
     # Crossfade forces a re-encode (incompatible with the -c copy fast path),
     # so the concat timeouts above apply to it too.
     # Songs downloaded at the same time for one SoundCloud or Bandcamp album.
-    # YouTube always goes one by one: more trips its bot check.
     ALBUM_PARALLEL_TRACKS: int = 8
+    # The same for YouTube, also when it supplies a Spotify album.
+    YOUTUBE_PARALLEL_TRACKS: int = 3
 
     # How often followed artists are checked for new albums.
     FOLLOW_CHECK_HOURS: int = 6

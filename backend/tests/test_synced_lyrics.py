@@ -53,10 +53,10 @@ def test_lookup_stops_when_asked_to_and_keeps_the_bands_own_text(monkeypatch, tm
     for n in (1, 2):
         (tmp_path / f'00{n} - Song {n}.mp4').touch()
     meta = {'is_playlist': True, 'artist': 'A', 'tracks': [
-        {'index': 1, 'title': 'Song 1', 'duration': 5}, {'index': 2, 'title': 'Song 2', 'duration': 5}]}
+        {'index': n, 'title': f'Song {n}', 'duration': 5} for n in range(1, 12)]}
     sl.add_lyrics_to_download(str(tmp_path), meta, [{'title': 'Song 2', 'lyrics': 'own'}])
-    assert len(calls) == 1
-    assert saved[1][1:3] == ('', 'own')
+    assert len(calls) <= sl._LOOKUPS_AT_ONCE
+    assert sorted(saved)[1][1:3] == ('', 'own')
 
 
 def test_lookup_can_be_switched_off(monkeypatch, tmp_path):

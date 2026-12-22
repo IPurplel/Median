@@ -117,9 +117,9 @@ def test_blur_strength_changes_the_render_and_its_cache_key(tmp_path):
 
 # ── several songs at a time ─────────────────────────────────────────────────────
 
-def test_only_soundcloud_and_bandcamp_download_side_by_side():
+def test_how_many_songs_download_side_by_side():
     assert _parallel_tracks('soundcloud') == _parallel_tracks('bandcamp') == 8
-    assert _parallel_tracks('youtube') == _parallel_tracks('spotify') == 1
+    assert _parallel_tracks('youtube') == _parallel_tracks('spotify') == 3
 
 
 class _FakeYDL:
