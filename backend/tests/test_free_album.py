@@ -68,3 +68,25 @@ def test_songs_that_are_free_themselves_go_side_by_side(site, tmp_path):
 def test_a_broken_file_falls_back_to_the_streams(site, tmp_path):
     site['zip'] = b'not a zip'
     assert free_album.use_free_album(ALBUM, WANT, tmp_path / 'free') == 0
+
+
+@pytest.mark.parametrize('ext', ['m4a', 'mp3', 'flac'])
+def test_songs_that_carry_a_cover_can_be_merged(tmp_path, ext):
+    """Bandcamp's own files do, unlike its streams."""
+    import asyncio
+    from PIL import Image
+    from backend.concatenation_engine import concatenate_audio, create_cover_audio_video
+    from backend.utils.ffmpeg_handler import get_media_info
+
+    Image.new('RGB', (64, 64), 'red').save(tmp_path / 'c.jpg')
+    songs = []
+    for n in (1, 2):
+        songs.append(str(tmp_path / f'{n}.{ext}'))
+        subprocess.run(['ffmpeg', '-v', 'error', '-f', 'lavfi', '-i', f'sine=f={n}00:d=3', '-i', str(tmp_path / 'c.jpg'),
+                        '-map', '0', '-map', '1', '-c:v', 'mjpeg', '-disposition:v', 'attached_pic', songs[-1]], check=True)
+    meta = [{'title': f'S{n}', 'duration': 3} for n in (1, 2)]
+    merged, video = str(tmp_path / f'all.{ext}'), str(tmp_path / 'all.mp4')
+    assert asyncio.run(concatenate_audio(songs, merged, meta))
+    assert asyncio.run(create_cover_audio_video(songs, str(tmp_path / 'c.jpg'), video, meta, bitrate='320'))
+    for made in (merged, video):
+        assert abs(get_media_info(made)['duration'] - 6) < 0.3

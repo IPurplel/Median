@@ -315,7 +315,9 @@ async def _run_hardcut_audio(loop, input_files, output_path, bitrate=''):
         if Path(output_path).suffix.lower() == '.flac':
             codec_args = ['-map', '0:a', '-c:a', 'flac']
         else:
-            codec_args = ['-c', 'copy']
+            # Sound only: a cover inside the songs is a picture stream, which
+            # an M4A refuses. The album's cover is added afterwards.
+            codec_args = ['-map', '0:a:0', '-c', 'copy']
 
         def _concat():
             # -map_chapters -1 drops chapters inherited from the first source
