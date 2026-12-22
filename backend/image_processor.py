@@ -119,6 +119,10 @@ def get_target_dimensions(ratio: str, resolution: str) -> Tuple[int, int]:
 def get_cache_key(image_path: str, ratio: str, resolution: str) -> str:
     try:
         h = hashlib.md5()
+        # Bump when rendering changes, so covers cached by an older version
+        # aren't served for it.
+        h.update(b'v2')
+        h.update(str(settings.BLURRY_PADDING_ENABLED).encode())
         h.update(ratio.encode())
         h.update(resolution.encode())
         with open(image_path, 'rb') as f:
@@ -195,6 +199,28 @@ async def process_cover_image(
         return image_path
 
 
+# Padded canvases stop here: beyond it, H.264 needs a level that phones and
+# TVs refuse to decode.
+_MAX_LONG_SIDE, _MAX_SHORT_SIDE = 3840, 2160
+
+
+def _enclosing_canvas(w: int, h: int, r_w: int, r_h: int) -> Tuple[int, int]:
+    """Smallest r_w:r_h canvas the whole image fits in at its own size."""
+    if w * r_h >= h * r_w:
+        cw, ch = w, w * r_h / r_w
+    else:
+        cw, ch = h * r_w / r_h, h
+    scale = min(1.0, _MAX_LONG_SIDE / max(cw, ch), _MAX_SHORT_SIDE / min(cw, ch))
+    cw, ch = round(cw * scale), round(ch * scale)
+    return max(2, cw - cw % 2), max(2, ch - ch % 2)
+
+
+def _save_render(img, output_path: str):
+    # 4:4:4: these are encoded to video next, which halves colour detail
+    # itself. Doing it twice is what smears red text and thin outlines.
+    img.save(output_path, 'JPEG', quality=95, subsampling=0)
+
+
 def _process_image_sync(
     image_path: str,
     ratio: str,
@@ -233,7 +259,7 @@ def _process_image_sync(
                 result = _apply_blurry_padding(img, base_w, base_h)
             else:
                 return image_path
-            result.save(output_path, 'JPEG', quality=92, optimize=True)
+            _save_render(result, output_path)
             app_logger.debug(f"Cover processed (original ratio): {output_path}")
             return output_path
 
@@ -241,12 +267,17 @@ def _process_image_sync(
         r_w, r_h = parse_ratio(ratio)
 
         if resolution == 'original':
-            # Largest crop matching the requested ratio that fits inside
-            # the source — never upscales beyond the source's dimensions.
-            target_w = min(orig_w, int(orig_h * r_w / r_h))
-            target_h = min(orig_h, int(orig_w * r_h / r_w))
-            target_w = max(2, target_w - (target_w % 2))
-            target_h = max(2, target_h - (target_h % 2))
+            if settings.BLURRY_PADDING_ENABLED:
+                # The canvas grows around the cover, which keeps its own
+                # resolution. It used to be cut to fit inside the cover, so a
+                # 640px square went into a 16:9 frame at only 360px (blurry).
+                target_w, target_h = _enclosing_canvas(orig_w, orig_h, r_w, r_h)
+            else:
+                # Cropping: the largest area of this ratio inside the source.
+                target_w = min(orig_w, int(orig_h * r_w / r_h))
+                target_h = min(orig_h, int(orig_w * r_h / r_w))
+                target_w = max(2, target_w - (target_w % 2))
+                target_h = max(2, target_h - (target_h % 2))
         else:
             target_w, target_h = get_target_dimensions(ratio, resolution)
             if target_w is None:
@@ -257,20 +288,32 @@ def _process_image_sync(
         ratio_diff = abs(orig_ratio - target_ratio) / target_ratio
 
         if ratio_diff < 0.01:
-            result = img.resize((target_w, target_h), Image.LANCZOS)
+            # Already this shape: at 'original' keep its own pixels.
+            if resolution == 'original':
+                target_w, target_h = orig_w - orig_w % 2, orig_h - orig_h % 2
+                result = img.crop((0, 0, target_w, target_h))
+            else:
+                result = img.resize((target_w, target_h), Image.LANCZOS)
         elif settings.BLURRY_PADDING_ENABLED:
             result = _apply_blurry_padding(img, target_w, target_h)
         else:
             result = _center_crop(img, target_w, target_h)
 
-        result.save(output_path, 'JPEG', quality=92, optimize=True)
+        _save_render(result, output_path)
         app_logger.debug(f"Cover processed: {output_path} ({target_w}x{target_h})")
         return output_path
 
 
 def _apply_blurry_padding(img, target_w: int, target_h: int):
-    bg = img.resize((target_w, target_h), Image.LANCZOS)
-    bg = bg.filter(ImageFilter.GaussianBlur(radius=settings.BLURRY_PADDING_BLUR_RADIUS))
+    # The backdrop fills the canvas by cropping, not stretching. It is blurred
+    # small and scaled up: the result looks the same and takes a fraction of
+    # the time. The radius is for a 1080p canvas and scales with the size, so
+    # the softness looks alike at every resolution.
+    small = 8
+    bw, bh = max(2, target_w // small), max(2, target_h // small)
+    radius = settings.BLURRY_PADDING_BLUR_RADIUS * min(target_w, target_h) / 1080 / small
+    bg = _center_crop(img, bw, bh).filter(ImageFilter.GaussianBlur(radius=radius))
+    bg = bg.resize((target_w, target_h), Image.BICUBIC)
 
     img_ratio = img.width / img.height
     target_ratio = target_w / target_h

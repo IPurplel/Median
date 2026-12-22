@@ -55,7 +55,9 @@ def init_db():
             include_description INTEGER DEFAULT 0,
             lyrics TEXT,
             batch_id TEXT,
-            collected_at TIMESTAMP
+            collected_at TIMESTAMP,
+            media_info TEXT,
+            youtube_url TEXT
         );
 
         CREATE TABLE IF NOT EXISTS queue (
@@ -160,6 +162,16 @@ def init_db():
     # short timer of their own rather than the normal retention window.
     if 'collected_at' not in cols:
         db.execute("ALTER TABLE downloads ADD COLUMN collected_at TIMESTAMP")
+
+    # Migration: what the finished file really holds (JSON: container, size of
+    # the picture, codecs), shown on the finished card
+    if 'media_info' not in cols:
+        db.execute("ALTER TABLE downloads ADD COLUMN media_info TEXT")
+
+    # Migration: the YouTube link a band puts on its Bandcamp page, for
+    # description.md
+    if 'youtube_url' not in cols:
+        db.execute("ALTER TABLE downloads ADD COLUMN youtube_url TEXT")
 
     # Migration: drop legacy watched_urls table
     db.execute("DROP TABLE IF EXISTS watched_urls")

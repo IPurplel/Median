@@ -30,7 +30,7 @@ from backend.scheduler import start_scheduler
 from backend.utils.validators import validate_url, is_valid_uuid, validate_bitrate
 from backend.utils.file_organizer import format_file_size, format_duration
 from backend.utils.ffmpeg_handler import is_ffmpeg_available
-from backend.utils.ydl_opts_builder import cookies_file
+from backend.utils.ydl_opts_builder import cookies_file, cover_container
 
 # ── Auth ──────────────────────────────────────────────────────────────────────
 
@@ -249,7 +249,9 @@ class CoverSettings(BaseModel):
 _FORMATS_BY_TYPE = {
     "audio": ("mp3", "flac", "aac"),
     "video": ("mp4", "mkv", "webm"),
-    "cover_audio": ("mp3",),
+    # The container of the finished video. "mp3" is what older clients send,
+    # with the container in cover_settings.
+    "cover_audio": ("mp4", "mkv", "webm", "mp3"),
 }
 
 
@@ -318,15 +320,33 @@ class DownloadRequest(BaseModel):
     def format_matches_type(self):
         # Each field was checked on its own, so "audio + mp4" or "video + mp3"
         # got through and the downloader then searched for an extension it
-        # never produced (API-001). cover_audio fetches mp3 audio and renders
-        # the video container from cover_settings.output_format.
+        # never produced (API-001).
         allowed = _FORMATS_BY_TYPE[self.download_type]
         if self.format not in allowed:
             raise ValueError(
                 f"format {self.format!r} is not valid for download_type "
                 f"{self.download_type!r} (expected one of: {', '.join(allowed)})"
             )
+        if self.download_type == "cover_audio":
+            # One answer to "what will this file be", for the job, the queue
+            # and the history alike. They used to say MP3 for an MP4.
+            self.cover_settings = self.cover_settings or CoverSettings()
+            self.format = cover_container(self.format, self.cover_settings.dict())
+            self.cover_settings.output_format = self.format
         return self
+
+
+# These sites host audio only: there is no video stream to download.
+_AUDIO_ONLY_PLATFORMS = ('soundcloud', 'bandcamp')
+
+
+def _require_video_source(download_type: str, platform: str):
+    if download_type == 'video' and platform in _AUDIO_ONLY_PLATFORMS:
+        raise HTTPException(
+            400,
+            f"{platform.capitalize()} has no video to download. Choose "
+            "Cover + Audio to get a video made from the cover art.",
+        )
 
 
 class DiscographyRequest(BaseModel):
@@ -456,18 +476,12 @@ async def health():
 
     from backend.queue_manager import active_downloads
 
-    yt_dlp_version = ""
+    # Read from the module: starting yt-dlp for this cost a second of CPU on
+    # every container healthcheck, twice a minute.
     try:
-        proc = await asyncio.create_subprocess_exec(
-            "yt-dlp", "--version",
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
-        )
-        stdout, _ = await asyncio.wait_for(proc.communicate(), timeout=5)
-        if proc.returncode == 0:
-            yt_dlp_version = stdout.decode().strip()
+        from yt_dlp.version import __version__ as yt_dlp_version
     except Exception:
-        pass
+        yt_dlp_version = ""
 
     # yt-dlp-ejs ships the YouTube challenge-solver scripts; yt-dlp needs a
     # JS runtime (deno, from the image) to execute them. Both must be present.
@@ -588,6 +602,7 @@ async def start_download(req: DownloadRequest, request: Request):
     is_valid, platform, error = validate_url(req.url, max_length=settings.MAX_URL_LENGTH)
     if not is_valid:
         raise HTTPException(400, error)
+    _require_video_source(req.download_type, platform)
 
     meta = await extract_metadata(req.url)
     if 'error' in meta:
@@ -696,6 +711,7 @@ async def start_discography_download(req: DiscographyDownloadRequest, request: R
         if not is_valid:
             skipped.append({'url': album_url, 'reason': error})
             continue
+        _require_video_source(req.download_type, platform)
 
         title = (album.get('title') or '').strip() or album_url
         download_id = await enqueue_download({
@@ -1477,6 +1493,10 @@ def _description_footer(row, artist: str) -> list:
     if url.startswith('http'):
         label = _PLATFORM_LABELS.get(row['platform'], (row['platform'] or 'Source').title())
         lines.append(f"{label} : {url}")
+    # The band's own channel, when its Bandcamp page links to one.
+    youtube = (row['youtube_url'] if 'youtube_url' in row.keys() else '') or ''
+    if youtube.startswith('http'):
+        lines.append(f"YouTube : {youtube}")
     released = _format_release_date(row['release_date'] if 'release_date' in row.keys() else '')
     if released:
         lines.append(f"Released : {released}")
@@ -1499,33 +1519,37 @@ def _description_footer(row, artist: str) -> list:
     return lines
 
 
+def _description_heading(row) -> list:
+    """The band on the first line, what was downloaded on the second.
+
+    The two trailing spaces are Markdown's line break; pasted as plain text
+    they are invisible.
+    """
+    artist = (row['artist'] or '').strip() or 'Unknown Artist'
+    title = (row['title'] or '').strip()
+    album = (row['album'] or '').strip()
+    if row['is_playlist']:
+        second = album or title or 'Album'
+    elif album and title and album.lower() != title.lower():
+        second = f"{album} / {title}"
+    else:
+        second = title or album or 'Untitled'
+    return [f"{artist}  ", second]
+
+
 def _build_description_md(row, chapters: list) -> str:
     artist = row['artist'] or 'Unknown Artist'
-    album = row['album'] or row['title'] or 'Album'
     lyrics = [
         e for e in _row_json_list(row, 'lyrics')
         if (e.get('lyrics') or '').strip()
     ]
-    footer = _description_footer(row, artist)
+    lines = _description_heading(row)
 
-    # Separate-track downloads with lyrics: one self-contained block per song
-    # ("## title" + Lyrics + source/tags/credits), ready to paste per upload.
-    if not chapters and lyrics:
-        blocks = []
-        for entry in lyrics:
-            l_title = (entry.get('title') or '?').strip()
-            blocks.append("\n".join(
-                [f"## {l_title}", "Lyrics:", "", entry['lyrics'].strip(), ""] + footer
-            ))
-        return "\n\n".join(blocks) + "\n"
-
-    # Merged albums (and downloads without lyrics): album-wide layout.
-    lines = [f"# {artist} / {album}"]
     if chapters:
         lines += ["", "-- TRACKLIST --"]
         lines += [f"{c['time']} - {c['title'] or '?'}" for c in chapters]
 
-    if lyrics:
+    if lyrics and chapters:
         time_by_title = {
             (c['title'] or '').strip().lower(): c['time'] for c in chapters
         }
@@ -1535,8 +1559,16 @@ def _build_description_md(row, chapters: list) -> str:
             t = time_by_title.get(l_title.lower())
             header = f"====== {t} - {l_title} ======" if t else f"====== {l_title} ======"
             lines += ["", header, "", entry['lyrics'].strip()]
+    elif lyrics and row['is_playlist']:
+        # Separate songs: the band and album are said once, at the top.
+        for position, entry in enumerate(lyrics, 1):
+            number = entry.get('number') or position
+            lines += ["", f"{number}. {(entry.get('title') or '?').strip()}", "",
+                      entry['lyrics'].strip()]
+    elif lyrics:
+        lines += ["", "Lyrics:", "", lyrics[0]['lyrics'].strip()]
 
-    lines += [""] + footer
+    lines += [""] + _description_footer(row, artist)
     return "\n".join(lines) + "\n"
 
 
@@ -1570,12 +1602,14 @@ def _safe_description_md(row, chapters: list) -> str:
         )
 
     artist = row['artist'] or 'Unknown Artist'
-    album = row['album'] or row['title'] or 'Album'
-    lines = [f"# {artist} / {album}"]
+    lines = _description_heading(row)
     url = (row['url'] or '').strip()
     if url.startswith('http'):
         label = _PLATFORM_LABELS.get(row['platform'], (row['platform'] or 'Source').title())
         lines += ["", f"{label} : {url}"]
+        youtube = (row['youtube_url'] if 'youtube_url' in row.keys() else '') or ''
+        if youtube.startswith('http'):
+            lines.append(f"YouTube : {youtube}")
     lines += ["", (
         f"No copyright infringement intended. All credit and rights belong to {artist}. "
         f"Please support the original release."
@@ -2191,7 +2225,8 @@ async def cover_preview(req: CoverPreviewRequest, request: Request = None):
         download_cover_image, process_cover_image, get_target_dimensions
     )
     ip = _get_client_ip(request) if request else "unknown"
-    if not _rate_check(ip, limit=20, window=60):
+    # The preview follows every shape and size change, so it is called often.
+    if not _rate_check(f"preview:{ip}", limit=60, window=60):
         raise HTTPException(429, "Too many requests — please wait")
 
     if not req.thumbnail_url and not req.cover_id:

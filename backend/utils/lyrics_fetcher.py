@@ -1,4 +1,4 @@
-"""Fetch track lyrics from Bandcamp.
+"""Fetch track lyrics, and the band's YouTube link, from Bandcamp.
 
 Bandcamp embeds each track's full lyrics in the track page's ``data-tralbum``
 JSON (album pages only carry a ``has_lyrics`` flag, not the text). YouTube and
@@ -9,6 +9,7 @@ import html
 import json
 import re
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 
 from backend.logger import app_logger
 
@@ -16,6 +17,7 @@ _TRALBUM_RE = re.compile(r'data-tralbum="([^"]+)"')
 
 # One page fetch per track — cap so a giant discography can't stall the queue.
 MAX_LYRICS_TRACKS = 30
+LYRICS_WORKERS = 4
 
 
 def _fetch_page(url: str, timeout: int = 15) -> str:
@@ -44,25 +46,75 @@ def fetch_bandcamp_lyrics(metadata: dict) -> list:
     """
     if metadata.get('is_playlist'):
         entries = [
-            {'title': t.get('title', ''), 'url': t.get('url', '')}
+            {'title': t.get('title', ''), 'url': t.get('url', ''),
+             'number': t.get('index')}
             for t in (metadata.get('tracks') or [])[:MAX_LYRICS_TRACKS]
         ]
     else:
         entries = [{'title': metadata.get('title', ''), 'url': metadata.get('url', '')}]
 
-    results = []
-    for entry in entries:
+    def fetch(entry):
         url = entry['url']
         if 'bandcamp.com' not in url or not url.startswith('http'):
-            continue
+            return ''
         try:
-            lyrics = _track_page_lyrics(url)
+            return _track_page_lyrics(url)
         except Exception as e:
             app_logger.debug(f"Lyrics fetch failed for {url}: {e}")
-            lyrics = ''
+            return ''
+
+    # A few pages at a time: one by one, an album waited here for a minute
+    # after its files were already finished.
+    with ThreadPoolExecutor(max_workers=LYRICS_WORKERS) as pool:
+        pages = list(pool.map(fetch, entries))
+
+    results = []
+    for entry, lyrics in zip(entries, pages):
         if lyrics:
-            results.append({'title': entry['title'], 'lyrics': lyrics})
+            results.append({'title': entry['title'], 'lyrics': lyrics,
+                            'number': entry.get('number')})
 
     if results:
         app_logger.info(f"Fetched lyrics for {len(results)}/{len(entries)} tracks")
     return results
+
+
+# The parts of a Bandcamp page the band writes itself. The rest of the page can
+# carry YouTube links that aren't theirs. In order of trust: the sidebar links,
+# then the bio, then the release's own text.
+_BAND_AREAS = [
+    re.compile(r'<(ol|ul)[^>]*\bid="band-links"[^>]*>(?P<area>.*?)</\1>', re.S),
+    re.compile(r'<(p|div)[^>]*\bid="bio-text"[^>]*>(?P<area>.*?)</\1>', re.S),
+    re.compile(r'<(div)[^>]*\bclass="[^"]*\btralbum-about\b[^"]*"[^>]*>(?P<area>.*?)</\1>', re.S),
+    re.compile(r'<(div)[^>]*\bclass="[^"]*\btralbum-credits\b[^"]*"[^>]*>(?P<area>.*?)</\1>', re.S),
+]
+_YOUTUBE_RE = re.compile(
+    r'(?:https?://)?(?:(?:www|m|music)\.)?(?:youtube\.com|youtu\.be)/[^\s"\'<>()]+', re.I)
+_YOUTUBE_CHANNEL_RE = re.compile(r'youtube\.com/(?:@|channel/|c/|user/)', re.I)
+
+
+def _find_youtube_link(page: str) -> str:
+    found = []
+    for area_re in _BAND_AREAS:
+        for area in area_re.finditer(page):
+            # Bandcamp's long texts carry <wbr> inside addresses.
+            text = re.sub(r'</?wbr\s*/?>', '', html.unescape(area.group('area')))
+            found += [m.rstrip('.,;:!?') for m in _YOUTUBE_RE.findall(text)]
+    # A channel beats a link to one video, wherever each was written.
+    link = next((f for f in found if _YOUTUBE_CHANNEL_RE.search(f)),
+                found[0] if found else '')
+    if link and not link.lower().startswith('http'):
+        link = f'https://{link}'
+    return link
+
+
+def fetch_bandcamp_youtube(metadata: dict) -> str:
+    """The YouTube link the band puts on its Bandcamp page, or ''."""
+    url = metadata.get('url') or ''
+    if 'bandcamp.com' not in url or not url.startswith('http'):
+        return ''
+    try:
+        return _find_youtube_link(_fetch_page(url))
+    except Exception as e:
+        app_logger.debug(f"YouTube link lookup failed for {url}: {e}")
+        return ''

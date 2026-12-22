@@ -72,7 +72,8 @@ class Settings(BaseSettings):
     # Unused: yt-dlp is updated by rebuilding the image, never inside a running
     # container (CORE-002). Kept so existing .env files still load.
     AUTO_UPDATE_INTERVAL: int = 48
-    DOWNLOAD_CHUNK_SIZE: int = 5
+    # MB. 0 = let yt-dlp use each site's own chunk size (fastest).
+    DOWNLOAD_CHUNK_SIZE: int = 0
     LOG_BACKUP_COUNT: int = 7
     LOG_FORMAT: Literal["text", "json"] = "text"
     COVER_DEFAULT_RATIO: str = "1:1"

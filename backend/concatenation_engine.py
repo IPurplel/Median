@@ -6,7 +6,7 @@ from pathlib import Path
 from typing import List, Dict, Optional, Callable
 from backend.utils.ffmpeg_handler import (
     run_ffmpeg, get_media_duration, validate_media_file, get_video_dimensions,
-    get_stream_signature,
+    get_stream_signature, get_media_info,
 )
 from backend.ffmpeg_chapters_handler import add_chapters_to_file, generate_ffmpeg_metadata
 from backend.image_processor import process_cover_image
@@ -245,11 +245,53 @@ def _collect_durations(input_files, tracks_meta=None):
     return durations
 
 
+def _audio_signature(file_path):
+    """(codec, sample rate, channels) of a file's audio; None if unreadable."""
+    for kind, codec, _w, _h, _fps, rate, channels in get_stream_signature(file_path) or ():
+        if kind == 'audio':
+            return codec, rate, channels
+    return None
+
+
+async def _run_joined_audio(loop, input_files, output_path):
+    """Join tracks of differing codecs: decode, conform, encode once."""
+    n = len(input_files)
+    rate = 48000
+    filt = ';'.join(
+        f"[{i}:a:0]aformat=sample_rates={rate}:channel_layouts=stereo[a{i}]"
+        for i in range(n)
+    ) + ';' + ''.join(f"[a{i}]" for i in range(n)) + f"concat=n={n}:v=0:a=1[out]"
+    args = []
+    for f in input_files:
+        args += ['-i', f]
+    args += ['-filter_complex', filt, '-map', '[out]', '-map_chapters', '-1',
+             *_audio_encoder_args(Path(output_path).suffix, '320'), '-y', output_path]
+
+    def _run():
+        return run_ffmpeg(args, timeout=_scaled_timeout(
+            settings.CONCAT_AUDIO_TIMEOUT, sum(_collect_durations(input_files)), 0.5))
+
+    code, _, stderr = await loop.run_in_executor(None, _run)
+    if code != 0:
+        app_logger.error(f"Audio join error: {stderr[-800:]}")
+        return False
+    return True
+
+
 async def _run_hardcut_audio(loop, input_files, output_path):
     """Original fast path: concat demuxer + stream copy (no re-encode)."""
     manifest_path = output_path + ".concat_manifest.txt"
     try:
         _write_concat_manifest(input_files, manifest_path)
+
+        # Untouched sources can differ from track to track (SoundCloud serves
+        # some as AAC, some as MP3). Copying those into one stream leaves
+        # everything after the first change unplayable, so decode and join.
+        def _signatures():
+            return {_audio_signature(f) for f in input_files}
+
+        if len(await loop.run_in_executor(None, _signatures)) > 1:
+            return await _run_joined_audio(loop, input_files, output_path)
 
         # FLAC can't be stream-copied through the concat demuxer: every file
         # carries its own STREAMINFO header (total samples, MD5), the copy
@@ -680,6 +722,31 @@ def attach_cover_to_mkv(mkv_path: str, cover_path: str) -> bool:
     return True
 
 
+# Audio each container can carry untouched. MP3 in MP4 is legal but Apple
+# players are unreliable with it, so only AAC is copied there.
+_COVER_COPY_AUDIO = {
+    'mp4': {'aac'},
+    'webm': {'opus', 'vorbis'},
+    'mkv': {'aac', 'mp3', 'opus', 'vorbis', 'flac'},
+}
+
+
+def _cover_audio_codec(audio_path: str, container: str, bitrate: str = '') -> List[str]:
+    """Audio args for Cover+Audio: copy the source when possible.
+
+    A copy loses nothing. The stream is only encoded when the container can't
+    hold it, or when it is bigger than the bitrate the user asked for.
+    """
+    info = get_media_info(audio_path)
+    digits = ''.join(c for c in str(bitrate or '') if c.isdigit())
+    limit = int(digits) if digits else 0
+    if info.get('acodec') in _COVER_COPY_AUDIO.get(container, set()):
+        rate = info.get('abr') or 0
+        if not limit or rate <= limit * 1.1:
+            return ['-c:a', 'copy']
+    return _audio_encoder_args(container, str(limit) if limit else '')
+
+
 async def create_cover_audio_video(
     audio_files: List[str],
     cover_path: str,
@@ -692,6 +759,7 @@ async def create_cover_audio_video(
     album_meta: Optional[Dict] = None,
     crossfade: bool = False,
     crossfade_duration: Optional[float] = None,
+    bitrate: str = "",
 ) -> bool:
     if not audio_files or not cover_path:
         app_logger.error("create_cover_audio_video: missing audio_files or cover_path")
@@ -732,7 +800,15 @@ async def create_cover_audio_video(
     if len(audio_files) == 1:
         audio_for_merge = audio_files[0]
     else:
+        # Tracks that match are joined as they are. Anything that has to be
+        # decoded (a crossfade, or differing codecs) goes through FLAC, so the
+        # final encode is the only lossy step.
+        def _uniform():
+            return len({_audio_signature(f) for f in audio_files}) == 1
+
         ext = Path(audio_files[0]).suffix
+        if crossfade or not await loop.run_in_executor(None, _uniform):
+            ext = '.flac'
         audio_for_merge = output_path + f".temp_audio{ext}"
         temp_audio_created = True
 
@@ -773,60 +849,14 @@ async def create_cover_audio_video(
             args = ['-loop', '1', '-framerate', str(settings.COVER_VIDEO_FPS)]
             if audio_dur:
                 args += ['-t', f'{audio_dur:.3f}']
-            args += [
-                '-i', processed_cover,
-                '-i', audio_for_merge,
-            ]
-
-            meta_args = _metadata_args(album_meta)
+            args += ['-i', processed_cover, '-i', audio_for_merge]
 
             if out_ext == 'webm':
-                import subprocess as _sp
-                vp9_available = False
-                try:
-                    r = _sp.run(
-                        ['ffmpeg', '-encoders'], capture_output=True, text=True, timeout=5
-                    )
-                    vp9_available = 'libvpx-vp9' in r.stdout
-                except Exception:
-                    pass
-                vcodec = 'libvpx-vp9' if vp9_available else 'libvpx'
                 args += [
-                    '-c:v', vcodec,
+                    '-c:v', _vp9_encoder(),
                     '-b:v', '0', '-crf', str(settings.VIDEO_CRF),
                     # Same speed settings as the video merge (BE-022).
                     '-deadline', 'realtime', '-cpu-used', '8', '-row-mt', '1',
-                    '-c:a', 'libopus',
-                ]
-                args += [
-                    '-vf', 'scale=trunc(iw/2)*2:trunc(ih/2)*2',
-                    '-pix_fmt', 'yuv420p',
-                    '-map', '0:v:0',
-                    '-map', '1:a:0',
-                    '-shortest',
-                    *meta_args,
-                    '-y',
-                    output_path,
-                ]
-            elif out_ext == 'mkv':
-                args += [
-                    '-c:v', settings.VIDEO_CODEC_H264,
-                    '-preset', settings.VIDEO_PRESET,
-                    '-tune', settings.VIDEO_TUNE_STILL,
-                    '-crf', str(settings.VIDEO_CRF),
-                    '-c:a', settings.AUDIO_CODEC_AAC,
-                    '-b:a', settings.AUDIO_BITRATE_DEFAULT,
-                ]
-                args += [
-                    '-vf', 'scale=trunc(iw/2)*2:trunc(ih/2)*2',
-                    '-pix_fmt', 'yuv420p',
-                    '-map', '0:v:0',
-                    '-map', '1:a:0',
-                    '-shortest',
-                    *_matroska_attachment_args(processed_cover),
-                    *meta_args,
-                    '-y',
-                    output_path,
                 ]
             else:
                 args += [
@@ -834,20 +864,29 @@ async def create_cover_audio_video(
                     '-preset', settings.VIDEO_PRESET,
                     '-tune', settings.VIDEO_TUNE_STILL,
                     '-crf', str(settings.VIDEO_CRF),
-                    '-c:a', settings.AUDIO_CODEC_AAC,
-                    '-b:a', settings.AUDIO_BITRATE_DEFAULT,
                 ]
-                args += [
-                    '-vf', 'scale=trunc(iw/2)*2:trunc(ih/2)*2',
-                    '-pix_fmt', 'yuv420p',
-                    '-map', '0:v:0',
-                    '-map', '1:a:0',
-                    '-shortest',
-                    *meta_args,
-                    '-movflags', '+faststart',
-                    '-y',
-                    output_path,
-                ]
+            args += [
+                # Images are full-range BT.601; HD video is read as BT.709.
+                # Without converting, players show the cover's colours shifted.
+                '-vf', 'scale=trunc(iw/2)*2:trunc(ih/2)*2:flags=lanczos+accurate_rnd'
+                       ':out_color_matrix=bt709:out_range=tv',
+                '-pix_fmt', 'yuv420p',
+                '-colorspace', 'bt709', '-color_primaries', 'bt709',
+                '-color_trc', 'bt709', '-color_range', 'tv',
+                # At 1 fps the default keyframe gap is over four minutes, and
+                # players can only jump to a keyframe when seeking.
+                '-g', str(max(1, round(settings.COVER_VIDEO_FPS * 5))),
+                *_cover_audio_codec(audio_for_merge, out_ext, bitrate),
+                '-map', '0:v:0', '-map', '1:a:0',
+                '-map_chapters', '-1',
+                '-shortest',
+            ]
+            if out_ext == 'mkv':
+                args += _matroska_attachment_args(processed_cover)
+            args += _metadata_args(album_meta)
+            if out_ext == 'mp4':
+                args += ['-movflags', '+faststart']
+            args += ['-y', output_path]
 
             app_logger.info(f"FFmpeg merge: {' '.join(args)}")
             return run_ffmpeg(args, timeout=settings.COVER_MERGE_TIMEOUT)

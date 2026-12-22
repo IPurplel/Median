@@ -20,7 +20,8 @@ from backend.concatenation_engine import (
 from backend.image_processor import download_cover_image, save_cover_as
 from backend.logger import app_logger
 from backend.utils.ydl_opts_builder import (
-    get_ydl_opts, FORMAT_EXT_MAP, new_ydl, is_bot_check, explain_ydl_error,
+    get_ydl_opts, FORMAT_EXT_MAP, VIDEO_FORMATS, cover_container, new_ydl,
+    is_bot_check, explain_ydl_error,
 )
 from backend.utils.tag_writer import write_tags
 from backend.utils.eta import JobEta, TrackWeights, normalize_ytdlp_eta
@@ -38,6 +39,67 @@ def _keeps_original(download_type: str, bitrate: str) -> bool:
     )
 
 
+def _find_output(stem: str, download_type: str, ext: str, bitrate: str) -> Optional[str]:
+    """The file yt-dlp left for a stem. Untouched sources (Original bitrate,
+    and the audio half of Cover+Audio) can have any extension."""
+    if download_type == 'cover_audio' or _keeps_original(download_type, bitrate):
+        return find_any_media_file(stem)
+    return find_downloaded_file(stem, ext)
+
+
+# Matched by queue_manager.PERMANENT_ERROR_MARKERS: downloading again would
+# bring back the same thing.
+NOT_A_VIDEO = 'has no video to save'
+
+
+def verify_delivery(result: dict, download_type: str, fmt: str,
+                    cover_settings: Optional[dict] = None) -> tuple:
+    """Check a finished job really is what was asked for. Blocking (ffprobe).
+
+    A video job must never finish as an audio file, whichever path it took.
+    Files that miss are deleted and reported; if nothing is left the job fails.
+
+    Returns (media info of the delivered file, list of warnings).
+    """
+    from backend.utils.ffmpeg_handler import get_media_info
+
+    path = Path(result.get('file_path') or '')
+    files = sorted(_album_media_files(path)) if path.is_dir() else [path]
+    files = [f for f in files if f.is_file()]
+    if download_type == 'audio':
+        return (get_media_info(str(files[0])) if files else {}), []
+
+    want = cover_container(fmt, cover_settings) if download_type == 'cover_audio' else fmt
+    good, bad, info = [], [], {}
+    for f in files:
+        probed = get_media_info(str(f))
+        # An unreadable probe is no evidence of a missing picture.
+        if f.suffix.lower() != f'.{want}' or (probed and not probed.get('height')):
+            bad.append(f)
+        else:
+            good.append(f)
+            info = info or probed
+    if not bad:
+        return info, []
+    if not good:
+        if path.is_dir():
+            shutil.rmtree(path, ignore_errors=True)
+        else:
+            path.unlink(missing_ok=True)
+        raise RuntimeError(
+            f"This link {NOT_A_VIDEO} as {want.upper()}. Choose Cover + Audio "
+            "to get a video made from the cover art."
+        )
+    for f in bad:
+        f.unlink(missing_ok=True)
+    result['file_size'] = sum(f.stat().st_size for f in good)
+    result['track_count'] = len(good)
+    return info, [
+        f"{len(bad)} track(s) could not be saved as {want.upper()} and were "
+        f"left out: {', '.join(f.stem for f in bad[:3])}" + ('...' if len(bad) > 3 else '')
+    ]
+
+
 def _album_meta(metadata: dict, title: str, artist: str, album: str = '') -> dict:
     """Bundle the curated tag fields Median wants embedded in every output."""
     return {
@@ -50,6 +112,11 @@ def _album_meta(metadata: dict, title: str, artist: str, album: str = '') -> dic
 
 
 CUSTOM_COVER_DIR = settings.custom_cover_path
+
+NO_COVER = (
+    "Cover image not found. This link has no artwork to build the video from. "
+    "Upload your own cover image and try again."
+)
 
 # Cooperative cancel flags for executor-bound yt-dlp work, keyed by download id.
 # asyncio.Task.cancel() cannot stop a thread blocked inside yt-dlp, so each
@@ -300,7 +367,7 @@ async def download_single(
     artist = metadata.get('artist') or 'Unknown Artist'
     title = metadata.get('title') or 'Unknown Title'
     if download_type == 'cover_audio':
-        ext = (cover_settings or {}).get('output_format', 'mp4')
+        ext = fmt = cover_container(fmt, cover_settings)
     else:
         ext = FORMAT_EXT_MAP.get(fmt, fmt)
 
@@ -351,13 +418,8 @@ async def download_single(
         download_id=download_id,
     )
 
-    audio_ext = 'mp3' if download_type == 'cover_audio' else ext
-
     keep_original = _keeps_original(download_type, bitrate)
-    downloaded_file = (
-        find_any_media_file(temp_template) if keep_original
-        else find_downloaded_file(temp_template, audio_ext)
-    )
+    downloaded_file = _find_output(temp_template, download_type, ext, bitrate)
 
     if not downloaded_file:
         # Clean up any partial temp files before raising
@@ -406,7 +468,7 @@ async def download_single(
             )
 
         cs = cover_settings or {}
-        out_ext = cs.get('output_format', 'mp4')
+        out_ext = ext
         video_output = reserve_unique_file(
             download_dir / get_single_track_filename(artist, title, out_ext)
         )
@@ -432,6 +494,7 @@ async def download_single(
             cover_ratio=cs.get('ratio', '1:1'),
             cover_resolution=cs.get('resolution', 'original'),
             add_chapters=False,
+            bitrate=bitrate,
         )
 
         if ok:
@@ -673,7 +736,7 @@ def _short_ydl_error(message: str) -> str:
 
 
 _ALBUM_MEDIA_EXTS = {'.mp3', '.flac', '.m4a', '.aac', '.mp4', '.mkv', '.webm',
-                     '.ogg', '.opus'}
+                     '.ogg', '.opus', '.wav', '.aiff', '.aif'}
 
 
 def _album_media_files(folder: Path) -> list:
@@ -759,8 +822,7 @@ async def _download_each_track(
                 )
 
         ydl_opts = get_ydl_opts(
-            download_type, 'mp3' if download_type == 'cover_audio' else fmt,
-            bitrate, stem + '.%(ext)s', track_hook,
+            download_type, fmt, bitrate, stem + '.%(ext)s', track_hook,
         )
 
         sources = [track_url] + list(track.get('url_alternatives') or [])
@@ -788,12 +850,7 @@ async def _download_each_track(
             # below as a skip — it must not abandon the rest of the album.
             pass
 
-        dl_ext = 'mp3' if download_type == 'cover_audio' else FORMAT_EXT_MAP.get(fmt, fmt)
-        found = (
-            find_any_media_file(stem)
-            if _keeps_original(download_type, bitrate)
-            else find_downloaded_file(stem, dl_ext)
-        )
+        found = _find_output(stem, download_type, FORMAT_EXT_MAP.get(fmt, fmt), bitrate)
         if found:
             results.append((track, found))
         else:
@@ -826,7 +883,7 @@ async def download_playlist(
     track_count = metadata.get('track_count', len(tracks))
 
     if download_type == 'cover_audio':
-        ext = (cover_settings or {}).get('output_format', 'mp4')
+        ext = fmt = cover_container(fmt, cover_settings)
     else:
         ext = FORMAT_EXT_MAP.get(fmt, fmt)
 
@@ -889,16 +946,10 @@ async def download_playlist(
                             loop,
                         )
 
-                if download_type == 'cover_audio':
-                    ydl_opts = get_ydl_opts(
-                        'cover_audio', 'mp3', bitrate,
-                        temp_template + '.%(ext)s', make_cancel_hook(download_id, merge_hook)
-                    )
-                else:
-                    ydl_opts = get_ydl_opts(
-                        download_type, fmt, bitrate,
-                        temp_template + '.%(ext)s', make_cancel_hook(download_id, merge_hook)
-                    )
+                ydl_opts = get_ydl_opts(
+                    download_type, fmt, bitrate,
+                    temp_template + '.%(ext)s', make_cancel_hook(download_id, merge_hook)
+                )
 
                 # Same fallback ladder as separate-track downloads: the
                 # matched runner-ups ride along, so one dead primary costs the
@@ -915,12 +966,7 @@ async def download_playlist(
                         raise
                     app_logger.warning(f"Track {i+1} download raised: {e}")
 
-                dl_ext = 'mp3' if download_type == 'cover_audio' else ext
-                f = (
-                    find_any_media_file(temp_template)
-                    if _keeps_original(download_type, bitrate)
-                    else find_downloaded_file(temp_template, dl_ext)
-                )
+                f = _find_output(temp_template, download_type, ext, bitrate)
                 if f:
                     downloaded_files.append(f)
                     downloaded_tracks.append(track)
@@ -991,10 +1037,12 @@ async def download_playlist(
                     cover_id, downloaded_covers, metadata.get('thumbnail', ''),
                     str(temp_dir / 'album_cover.jpg'),
                 )
+                if not cover_file:
+                    raise RuntimeError(NO_COVER)
 
                 ok = await create_cover_audio_video(
                     downloaded_files,
-                    cover_file or '',
+                    cover_file,
                     str(output_path),
                     downloaded_tracks,
                     album_meta=_album_meta(metadata, album, artist, album=album),
@@ -1004,6 +1052,7 @@ async def download_playlist(
                     progress_callback=merge_progress,
                     crossfade=crossfade,
                     crossfade_duration=crossfade_duration,
+                    bitrate=bitrate,
                 )
             else:
                 ok = False
@@ -1083,7 +1132,11 @@ async def download_playlist(
             # album (autonumber would renumber them 1..N). Falls back to autonumber
             # on platforms that don't report playlist_index.
             number_field = (
-                '%(playlist_index,autonumber)03d' if selected_indices else '%(autonumber)03d'
+                '%(playlist_index,autonumber)03d'
+                # Cover+Audio looks each track's title up by this number, so
+                # it has to survive a skipped track.
+                if selected_indices or download_type == 'cover_audio'
+                else '%(autonumber)03d'
             )
             ydl_opts = get_ydl_opts(download_type, fmt, bitrate,
                                       str(album_folder / f'{number_field} - %(title)s.%(ext)s'))
@@ -1177,57 +1230,82 @@ async def download_playlist(
 
         if download_type == 'cover_audio':
             cs = cover_settings or {}
-            out_video_ext = cs.get('output_format', 'mp4')
-            cover_ratio = cs.get('ratio', '1:1')
-            cover_res    = cs.get('resolution', 'original')
-
-            AUDIO_EXTS = {'.mp3', '.m4a', '.aac', '.flac', '.ogg'}
-            audio_files = sorted(
-                f for f in album_folder.iterdir()
-                if f.is_file() and f.suffix.lower() in AUDIO_EXTS
-            )
+            audio_files = sorted(_album_media_files(album_folder))
 
             cover_path = await _resolve_cover_file(
                 cover_id,
-                [str(f) for f in album_folder.iterdir() if f.suffix.lower() in IMAGE_EXTS],
+                [str(f) for f in sorted(album_folder.iterdir())
+                 if f.suffix.lower() in IMAGE_EXTS],
                 metadata.get('thumbnail', ''),
                 str(album_folder / '_album_cover.jpg'),
             )
+            if audio_files and not cover_path:
+                raise RuntimeError(NO_COVER)
 
-            if cover_path:
-                for i, audio_file in enumerate(audio_files):
-                    video_out = audio_file.with_suffix(f'.{out_video_ext}')
-                    # Prefer the already-cleaned track title from extracted
-                    # metadata. Fall back to the filename only if we ran out
-                    # of metadata entries — parsing the filename here would
-                    # re-introduce the "Artist - Song" prefix yt-dlp's
-                    # %(title)s template wrote in.
-                    track_title = ''
-                    if i < len(tracks):
-                        track_title = (tracks[i].get('title') or '').strip()
-                    if not track_title:
-                        raw_stem = audio_file.stem
-                        track_title = (
-                            raw_stem.split(' - ', 1)[1]
-                            if ' - ' in raw_stem else raw_stem
-                        )
-                    try:
-                        ok = await create_cover_audio_video(
-                            audio_files=[str(audio_file)],
-                            cover_path=cover_path,
-                            output_path=str(video_out),
-                            tracks_meta=[{'title': track_title, 'artist': artist, 'duration': 0}],
-                            album_meta=_album_meta(metadata, track_title, artist, album=album),
-                            cover_ratio=cover_ratio,
-                            cover_resolution=cover_res,
-                            add_chapters=False,
-                        )
-                        if ok:
-                            _embed_mp4_cover(video_out, cover_path,
-                                             _album_meta(metadata, track_title, artist, album=album))
-                            audio_file.unlink()
-                    except Exception as e:
-                        app_logger.error(f"cover_audio merge failed for {audio_file.name}: {e}")
+            titles = {
+                int(t.get('index') or n): (t.get('title') or '').strip()
+                for n, t in enumerate(tracks, 1)
+            }
+            failed = []
+            for i, audio_file in enumerate(audio_files):
+                if progress_callback:
+                    await progress_callback(
+                        95 + 4 * i / len(audio_files),
+                        f"Making video {i + 1}/{len(audio_files)}...",
+                        speed='', eta='',
+                    )
+                number, _, rest = audio_file.stem.partition(' - ')
+                # Prefer the cleaned title from the metadata; the filename
+                # carries yt-dlp's raw one, "Artist - Song" prefix and all.
+                track_title = (
+                    (titles.get(int(number)) if number.isdigit() else '')
+                    or rest or audio_file.stem
+                )
+                video_out = audio_file.with_suffix(f'.{ext}')
+                # A WebM source rendered to WebM has the same name, so the
+                # video is written beside it and moved over at the end.
+                rendering = album_folder / f'_render_{i:03d}.{ext}'
+                meta = _album_meta(metadata, track_title, artist, album=album)
+                try:
+                    ok = await create_cover_audio_video(
+                        audio_files=[str(audio_file)],
+                        cover_path=cover_path,
+                        output_path=str(rendering),
+                        tracks_meta=[{'title': track_title, 'artist': artist, 'duration': 0}],
+                        album_meta=meta,
+                        cover_ratio=cs.get('ratio', '1:1'),
+                        cover_resolution=cs.get('resolution', 'original'),
+                        add_chapters=False,
+                        bitrate=bitrate,
+                    )
+                    if ok:
+                        _embed_mp4_cover(rendering, cover_path, meta)
+                except Exception as e:
+                    app_logger.error(f"cover_audio merge failed for {audio_file.name}: {e}")
+                    ok = False
+                # Either way the bare audio goes: it is not what was asked
+                # for, and left behind it used to pass as the finished track.
+                audio_file.unlink(missing_ok=True)
+                if ok:
+                    os.replace(rendering, video_out)
+                else:
+                    rendering.unlink(missing_ok=True)
+                    failed.append(track_title)
+
+            if failed and len(failed) == len(audio_files):
+                raise RuntimeError(
+                    f"The cover and audio could not be combined into {ext.upper()} "
+                    "for any track."
+                )
+            if failed:
+                await _warn(
+                    progress_callback,
+                    f"{len(failed)} track(s) could not be made into {ext.upper()} "
+                    f"and were left out: {', '.join(failed[:3])}"
+                    + ('...' if len(failed) > 3 else ''),
+                )
+            if ext == 'webm' and audio_files:
+                await _warn(progress_callback, _WEBM_COVER_NOTE)
 
             # AIMP (and most music players) fall back to a sidecar cover.jpg /
             # cover.png in the same folder when a file's own tags don't carry
@@ -1237,10 +1315,10 @@ async def download_playlist(
             sidecar_kept: Optional[Path] = None
             if cover_path and os.path.exists(cover_path):
                 src = Path(cover_path)
-                ext = src.suffix.lower()
-                if ext not in ('.jpg', '.jpeg', '.png'):
-                    ext = '.jpg'  # other formats are unreliable as sidecars
-                target = album_folder / f'cover{ext}'
+                img_ext = src.suffix.lower()
+                if img_ext not in ('.jpg', '.jpeg', '.png'):
+                    img_ext = '.jpg'  # other formats are unreliable as sidecars
+                target = album_folder / f'cover{img_ext}'
                 try:
                     if src.resolve() != target.resolve():
                         # Converted, not copied: a .webp/.gif upload copied

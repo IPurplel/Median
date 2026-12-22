@@ -293,7 +293,7 @@ def test_same_second_backups_do_not_share_a_path(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize('dtype,fmt', [
     ('audio', 'mp4'), ('audio', 'webm'), ('video', 'mp3'), ('video', 'flac'),
-    ('cover_audio', 'mp4'),
+    ('cover_audio', 'flac'),
 ])
 def test_incompatible_type_and_format_are_rejected(dtype, fmt):
     from pydantic import ValidationError
@@ -306,7 +306,7 @@ def test_incompatible_type_and_format_are_rejected(dtype, fmt):
 @pytest.mark.parametrize('dtype,fmt', [
     ('audio', 'mp3'), ('audio', 'flac'), ('audio', 'aac'),
     ('video', 'mp4'), ('video', 'mkv'), ('video', 'webm'),
-    ('cover_audio', 'mp3'),
+    ('cover_audio', 'mp3'), ('cover_audio', 'mp4'), ('cover_audio', 'webm'),
 ])
 def test_compatible_type_and_format_are_accepted(dtype, fmt):
     from backend.app import DownloadRequest

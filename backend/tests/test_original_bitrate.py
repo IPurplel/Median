@@ -43,8 +43,10 @@ def test_original_copies_the_stream_instead_of_re_encoding():
     opts = get_ydl_opts('audio', 'mp3', 'original', '/tmp/x.%(ext)s')
     extract = next(p for p in opts['postprocessors'] if p['key'] == 'FFmpegExtractAudio')
 
-    # 'best' tells ffmpeg to copy the audio rather than convert it
-    assert extract['preferredcodec'] == 'best'
+    # Everything but uncompressed sources is copied rather than converted;
+    # those become FLAC, which loses nothing.
+    assert extract['preferredcodec'].endswith('/best')
+    assert 'mp3' not in extract['preferredcodec']
     assert 'preferredquality' not in extract
     # Tagging and cover art still apply — extracting out of WebM is what makes
     # them possible at all
@@ -71,11 +73,10 @@ def test_the_word_original_never_reaches_the_encoder():
     video = get_ydl_opts('video', 'mp4', 'original', '/tmp/x.%(ext)s')
     assert 'abr<=original' not in video['format']
 
-    cover = get_ydl_opts('cover_audio', 'mp3', 'original', '/tmp/x.%(ext)s')
-    extract = next(p for p in cover['postprocessors'] if p['key'] == 'FFmpegExtractAudio')
-    # Cover+Audio has to render a video stream, so it always converts — but at
-    # the encoder default rather than a bogus quality value
-    assert 'preferredquality' not in extract
+    # Cover+Audio never converts at this stage at all: the audio is kept as
+    # served and encoded at most once, into the final video.
+    cover = get_ydl_opts('cover_audio', 'mp4', 'original', '/tmp/x.%(ext)s')
+    assert 'FFmpegExtractAudio' not in _pp_keys(cover)
 
 
 # ── which download types honour it ────────────────────────────────────────────

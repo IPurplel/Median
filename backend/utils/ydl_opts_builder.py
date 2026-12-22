@@ -61,6 +61,17 @@ FORMAT_EXT_MAP = {
     'opus': 'webm',
 }
 
+def cover_container(fmt: str, cover_settings: Optional[dict] = None) -> str:
+    """The video container a Cover+Audio job produces.
+
+    `format` names it directly. Older clients send 'mp3' there and put the
+    container in cover_settings, so that is still honoured.
+    """
+    if fmt in VIDEO_FORMATS:
+        return fmt
+    return (cover_settings or {}).get('output_format') or 'mp4'
+
+
 AUDIO_FORMATS = {'mp3', 'flac', 'aac'}
 VIDEO_FORMATS = {'mp4', 'mkv', 'webm'}
 AUDIO_FORMATS_OPUS = {'mp3', 'flac', 'aac', 'opus'}
@@ -81,8 +92,11 @@ def get_ydl_opts(
         'retries': 3,
         'fragment_retries': 3,
         'concurrent_fragment_downloads': 4,
-        'http_chunk_size': settings.DOWNLOAD_CHUNK_SIZE * 1024 * 1024,
     }
+    # Unset by default: yt-dlp knows the right chunk size per site (10 MB on
+    # YouTube, none elsewhere) and any value here overrides all of them.
+    if settings.DOWNLOAD_CHUNK_SIZE > 0:
+        opts['http_chunk_size'] = settings.DOWNLOAD_CHUNK_SIZE * 1024 * 1024
 
     if progress_hook:
         opts['progress_hooks'] = [progress_hook]
@@ -102,7 +116,12 @@ def get_ydl_opts(
             # matters — YouTube serves Opus inside WebM, and WebM can hold
             # neither cover art nor tags. Extracting gives a plain .opus that
             # can, without touching the audio itself.
-            postprocessors = [{'key': 'FFmpegExtractAudio', 'preferredcodec': 'best'}]
+            # Uncompressed originals become FLAC: just as lossless, half the
+            # size, and able to hold tags and a cover.
+            postprocessors = [{
+                'key': 'FFmpegExtractAudio',
+                'preferredcodec': 'wav>flac/aiff>flac/aif>flac/best',
+            }]
         elif fmt == 'flac':
             postprocessors = [{'key': 'FFmpegExtractAudio', 'preferredcodec': 'flac'}]
         elif fmt == 'mp3':
@@ -168,17 +187,24 @@ def get_ydl_opts(
         if fmt in ('mp4', 'mkv'):
             opts['writethumbnail'] = True
             opts['postprocessors'] = [
+                # The last-resort `/best` can arrive in another container.
+                {'key': 'FFmpegVideoRemuxer', 'preferedformat': fmt},
                 {'key': 'FFmpegThumbnailsConvertor', 'format': 'jpg'},
                 {'key': 'EmbedThumbnail'},
             ]
 
     elif download_type == 'cover_audio':
-        opts['format'] = 'bestaudio/best'
-        pp = {'key': 'FFmpegExtractAudio', 'preferredcodec': 'mp3'}
-        if bitrate_val:
-            pp['preferredquality'] = bitrate_val
-        opts['postprocessors'] = [pp]
+        # The source audio is left exactly as served. It used to become an MP3
+        # here and then AAC in the final video: two lossy conversions, and an
+        # MP3 on disk that was delivered when the video step failed.
+        if cover_container(fmt) == 'mp4':
+            # AAC can be copied into an MP4 untouched. An uploader's original
+            # file (SoundCloud's "download" format) still beats any stream.
+            opts['format'] = ('bestaudio[format_id=download]/'
+                              'bestaudio[acodec^=mp4a]/bestaudio/best')
+        else:
+            opts['format'] = 'bestaudio/best'
         opts['writethumbnail'] = True
-        opts['postprocessors'].append({'key': 'FFmpegThumbnailsConvertor', 'format': 'jpg'})
+        opts['postprocessors'] = [{'key': 'FFmpegThumbnailsConvertor', 'format': 'jpg'}]
 
     return opts

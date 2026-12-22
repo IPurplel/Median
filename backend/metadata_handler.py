@@ -177,6 +177,8 @@ async def _do_extract(url: str) -> Dict[str, Any]:
             if not info:
                 return {"error": "No metadata found"}
             metadata = _parse_metadata_single(info, url)
+            metadata['outputs'] = await loop.run_in_executor(
+                None, _predict_outputs, info)
 
         metadata_cache.set(url, metadata)
         return metadata
@@ -423,6 +425,64 @@ def _best_thumbnail(info: dict) -> str:
             return upgrade_thumbnail_url(best.get('url') or '')
 
     return upgrade_thumbnail_url(info.get('thumbnail') or '')
+
+
+def _predict_outputs(info: dict) -> dict:
+    """What each choice would download, for the preview before downloading.
+
+    Asks yt-dlp's own selector with the options the download will use, so the
+    preview can't promise something else. Keyed by '<type>:<format>'.
+    """
+    from backend.utils.ydl_opts_builder import get_ydl_opts
+
+    formats = [f for f in (info.get('formats') or []) if f]
+    if not formats:
+        return {}
+    has_video = any((f.get('vcodec') or 'none') != 'none' for f in formats)
+    choices = [('audio', 'mp3'), ('cover_audio', 'mp4'),
+               ('cover_audio', 'mkv'), ('cover_audio', 'webm')]
+    if has_video:
+        choices += [('video', 'mp4'), ('video', 'mkv'), ('video', 'webm')]
+    ctx = {
+        'formats': formats,
+        'has_merged_format': any(
+            'none' not in (f.get('acodec'), f.get('vcodec')) for f in formats),
+        'incomplete_formats': (
+            all(f.get('vcodec') == 'none' for f in formats)
+            or all(f.get('acodec') == 'none' for f in formats)),
+    }
+    duration = info.get('duration') or 0
+    out = {}
+    with new_ydl({'quiet': True, 'no_warnings': True}) as ydl:
+        for kind, fmt in choices:
+            try:
+                spec = get_ydl_opts(kind, fmt, '', 'x')['format']
+                picked = next(iter(ydl.build_format_selector(spec)(ctx)), None)
+            except Exception as e:
+                app_logger.debug(f"Format preview failed for {kind}/{fmt}: {e}")
+                continue
+            if not picked:
+                continue
+            parts = picked.get('requested_formats') or [picked]
+            size = 0
+            for part in parts:
+                rate = part.get('tbr') or part.get('abr') or 0
+                part_size = (part.get('filesize') or part.get('filesize_approx')
+                             or rate * 1000 / 8 * duration)
+                if not part_size:
+                    size = 0
+                    break
+                size += part_size
+            audio = next((p for p in parts if (p.get('acodec') or '') != 'none'), {})
+            entry = {'size': int(size),
+                     'acodec': (audio.get('acodec') or '').split('.')[0],
+                     'abr': round(audio.get('abr') or 0)}
+            if kind == 'video':
+                entry.update(width=picked.get('width'), height=picked.get('height'),
+                             fps=picked.get('fps'),
+                             vcodec=(picked.get('vcodec') or '').split('.')[0])
+            out[f'{kind}:{fmt}'] = entry
+    return out
 
 
 def _get_available_formats(info: dict) -> list:

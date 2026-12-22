@@ -6,7 +6,7 @@ from typing import Dict, Optional, Any
 from backend.db_models import get_db, row_to_dict
 from backend.utils.ydl_opts_builder import explain_ydl_error, is_bot_check
 from backend.downloader import (
-    download_single, download_playlist,
+    download_single, download_playlist, verify_delivery, NOT_A_VIDEO,
     cleanup_partials, discard_temp_entries,
     take_temp_entries, remove_temp_entries, late_cleanup_entries,
     request_cancel, _clear_cancel,
@@ -17,7 +17,8 @@ from backend.config import settings
 
 UPDATABLE_COLUMNS = frozenset({
     'status', 'progress', 'speed', 'eta', 'file_path',
-    'file_size', 'error_message', 'warnings', 'lyrics',
+    'file_size', 'error_message', 'warnings', 'lyrics', 'media_info',
+    'youtube_url',
 })
 
 # Failures a second attempt can never fix — retrying them just re-downloads
@@ -38,6 +39,7 @@ PERMANENT_ERROR_MARKERS = (
     'unsupported url',
     'requested format is not available',
     'no video formats found',
+    NOT_A_VIDEO,
     # YouTube's IP-wide bot check: a second run fails the same way (BE-037).
     'not a bot',
 )
@@ -122,6 +124,8 @@ def update_download_status(
     error_message: str = None,
     warnings: list = None,
     lyrics: list = None,
+    media_info: dict = None,
+    youtube_url: str = '',
 ):
     updates = {}
     updates['status'] = status
@@ -141,6 +145,10 @@ def update_download_status(
         updates['warnings'] = json.dumps(warnings)
     if lyrics:
         updates['lyrics'] = json.dumps(lyrics)
+    if youtube_url:
+        updates['youtube_url'] = youtube_url
+    if media_info:
+        updates['media_info'] = json.dumps(media_info)
     if status == 'completed':
         updates["completed_at"] = "datetime('now')"
     if status in ('completed', 'error', 'cancelled', 'cleaned'):
@@ -412,6 +420,9 @@ async def _run_download(download_id: str, download_params: dict):
         'source': download_params.get('source', 'manual'),
         'title': metadata.get('title', ''),
         'artist': metadata.get('artist', ''),
+        'format': fmt,
+        'download_type': download_type,
+        'thumbnail_url': metadata.get('thumbnail', ''),
         'warnings': [],
     }
 
@@ -503,12 +514,29 @@ async def _run_download(download_id: str, download_params: dict):
                 download_id=download_id,
             )
 
+        async def _verify(result):
+            info, notes = await asyncio.get_running_loop().run_in_executor(
+                None, verify_delivery, result, download_type, fmt, cover_settings
+            )
+            wanted = metadata.get('duration') or 0
+            got = info.get('duration') or 0
+            if (not is_playlist and metadata.get('platform') == 'soundcloud'
+                    and wanted > 45 and 0 < got < wanted * 0.6):
+                notes.append(
+                    f"SoundCloud only gave a {round(got)}-second preview of this "
+                    "track. The full version needs a SoundCloud Go+ account."
+                )
+            for note in notes:
+                await progress_callback(None, '', warning=note)
+            return info
+
         # One automatic fresh retry: transient failures (expired URLs,
         # HTTP 416 from stale ranges, dropped connections) usually succeed
         # on a clean second attempt. Partials are deleted between attempts
         # so nothing stale gets resumed.
         try:
             result = await _attempt()
+            media_info = await _verify(result)
         except asyncio.CancelledError:
             raise
         except Exception as first_err:
@@ -527,16 +555,22 @@ async def _run_download(download_id: str, download_params: dict):
             })
             await asyncio.sleep(2)
             result = await _attempt()
+            media_info = await _verify(result)
 
-        # Bandcamp publishes lyrics on each track page — fetch them for the
-        # description.md. Non-fatal, and only after the download itself.
+        # Bandcamp publishes lyrics on each track page, and bands link their
+        # YouTube channel there — fetch both for the description.md. Non-fatal,
+        # and only after the download itself.
         lyrics = None
+        youtube_url = ''
         if metadata.get('platform') == 'bandcamp':
             try:
-                from backend.utils.lyrics_fetcher import fetch_bandcamp_lyrics
+                from backend.utils.lyrics_fetcher import (
+                    fetch_bandcamp_lyrics, fetch_bandcamp_youtube,
+                )
                 loop = asyncio.get_running_loop()
-                lyrics = await loop.run_in_executor(
-                    None, fetch_bandcamp_lyrics, metadata
+                lyrics, youtube_url = await asyncio.gather(
+                    loop.run_in_executor(None, fetch_bandcamp_lyrics, metadata),
+                    loop.run_in_executor(None, fetch_bandcamp_youtube, metadata),
                 )
             except Exception as e:
                 app_logger.warning(f"Lyrics fetch failed (non-fatal): {e}")
@@ -562,14 +596,18 @@ async def _run_download(download_id: str, download_params: dict):
             file_size=result.get('file_size', 0),
             warnings=download_states[download_id].get('warnings'),
             lyrics=lyrics,
+            media_info=media_info,
+            youtube_url=youtube_url,
         )
 
-        actual_fmt = fmt
-        if download_type == 'cover_audio':
-            actual_fmt = (cover_settings or {}).get('output_format', 'mp4')
+        # What was delivered, not what was asked for: "Original" audio keeps
+        # the site's own format whichever button was lit.
+        _add_to_history(download_id, metadata, url,
+                        media_info.get('container') or fmt)
 
-        _add_to_history(download_id, metadata, url, actual_fmt)
-
+        download_states[download_id].update({
+            'media_info': media_info, 'file_size': result.get('file_size', 0),
+        })
         download_states[download_id]['status'] = 'completed'
         download_states[download_id]['progress'] = 100
         download_states[download_id]['message'] = 'Complete'
@@ -745,6 +783,10 @@ def get_download_status(download_id: str) -> Optional[dict]:
             d['is_playlist'] = bool(d.get('is_playlist'))
             d['is_concatenated'] = bool(d.get('is_concatenated'))
             d['warnings'] = _parse_warnings(d.get('warnings'))
+            try:
+                d['media_info'] = json.loads(d.get('media_info') or '{}')
+            except (ValueError, TypeError):
+                d['media_info'] = {}
         return d
     finally:
         db.close()
