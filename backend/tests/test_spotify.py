@@ -239,7 +239,8 @@ def _single_song(monkeypatch, page):
 
 def test_a_single_song_gets_its_album_and_place(monkeypatch):
     """Only an album that really holds the song is used; the page links to others."""
-    meta = _single_song(monkeypatch, lambda *a, **k: (
+    # Spotify names the album only to clients that don't look like a browser.
+    meta = _single_song(monkeypatch, lambda *a, agent=spotify._UA, **k: '' if 'Chrome' in agent else (
         f'<a href="/album/{OTHER_ALBUM}"></a>'
         f'<meta name="music:album" content="https://open.spotify.com/album/{RIGHT_ALBUM}">'))
     assert meta['album'] == 'Random Access Memories'

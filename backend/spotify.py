@@ -54,6 +54,9 @@ _URI_RE = re.compile(
 # A song's album as its public page names it: a link or a spotify: address.
 _ALBUM_LINK_RE = re.compile(r'(?:/|spotify:)album[/:]([A-Za-z0-9]{22})')
 _ALBUM_TRIES = 2
+# A full browser is sent an empty shell to fill with script. A client that
+# doesn't look like one gets a page that names the album.
+_PLAIN_UA = 'Mozilla/5.0'
 
 _UA = (
     'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 '
@@ -83,9 +86,9 @@ def canonical_url(kind: str, spotify_id: str) -> str:
     return f'https://open.spotify.com/{kind}/{spotify_id}'
 
 
-def _fetch(url: str, timeout: int = 20, accept: str = 'text/html') -> str:
+def _fetch(url: str, timeout: int = 20, accept: str = 'text/html', agent: str = _UA) -> str:
     req = urllib.request.Request(
-        url, headers={'User-Agent': _UA, 'Accept': accept}
+        url, headers={'User-Agent': agent, 'Accept': accept}
     )
     with urllib.request.urlopen(req, timeout=timeout) as resp:
         return resp.read().decode('utf-8', 'replace')
@@ -357,7 +360,7 @@ def _add_song_album(meta: dict, song_id: str) -> None:
     saved without an album when none does.
     """
     try:
-        page = _fetch(canonical_url('track', song_id), timeout=8)
+        page = _fetch(canonical_url('track', song_id), timeout=8, agent=_PLAIN_UA)
     except Exception as e:
         app_logger.debug(f"Song page lookup failed: {e}")
         return

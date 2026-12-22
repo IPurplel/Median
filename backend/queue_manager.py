@@ -628,9 +628,14 @@ async def _run_download(download_id: str, download_params: dict):
                     0, f'Getting the album in full quality...{share}',
                     speed=f'{format_file_size(int(done / max(now - started, 0.1)))}/s'), loop)
             fmt_wanted = get_ydl_opts(download_type, fmt, bitrate, '')['format']
-            await loop.run_in_executor(
+            given = await loop.run_in_executor(
                 None, use_free_album, download_url, fmt_wanted, free_folder,
                 _cancel_event(download_id).is_set, on_progress)
+            if given is None:
+                await progress_callback(None, '', warning=(
+                    "Bandcamp's full-quality file for this album couldn't be fetched, "
+                    "so the songs come from its 128 kbps streams. Try again later "
+                    "for the better file."))
 
         async def _attempt():
             if is_playlist:

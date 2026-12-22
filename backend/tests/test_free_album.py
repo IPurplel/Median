@@ -29,10 +29,11 @@ def site(monkeypatch, tmp_path):
     state = {'zip': packed.getvalue(), 'song_free': False, 'asked': []}
     blob = {'digital_items': [{'downloads': {'mp3-320': {'url': 'https://p.bandcamp.com/download/album?enc=mp3-320'}}}]}
 
-    def text(ydl, url):
+    def text(ydl, url, accept=''):
         state['asked'].append(url)
         if '/statdownload/' in url:
-            return 'x({"retry_url": "https://p.bandcamp.com/file"})'
+            return ('if ( window.Downloads ) { Downloads.statResult( '
+                    '{"result": "ok", "retry_url": "https://p.bandcamp.com/file"} ) };')
         if '/track/' in url:
             return _page([1], free=state['song_free'])
         if '/album/' in url:
@@ -67,7 +68,15 @@ def test_songs_that_are_free_themselves_go_side_by_side(site, tmp_path):
 
 def test_a_broken_file_falls_back_to_the_streams(site, tmp_path):
     site['zip'] = b'not a zip'
-    assert free_album.use_free_album(ALBUM, WANT, tmp_path / 'free') == 0
+    assert free_album.use_free_album(ALBUM, WANT, tmp_path / 'free') is None
+
+
+@pytest.mark.parametrize('reply', [
+    '{"retry_url": "https://p/file"}',
+    'if ( window.Downloads ) { Downloads.statResult( {"retry_url": "https://p/file"} ) };',
+])
+def test_both_replies_of_bandcamp_are_read(reply):
+    assert free_album._answer(reply) == {'retry_url': 'https://p/file'}
 
 
 @pytest.mark.parametrize('ext', ['m4a', 'mp3', 'flac'])

@@ -31,13 +31,25 @@ def _file_address(ydl, page_url: str, wanted: str) -> str:
     url = ((item.get('downloads') or {}).get(wanted) or {}).get('url')
     if not url:
         return ''
-    answer = _text(ydl, url.replace('/download/', '/statdownload/') + '&.vrs=1')
-    ready = json.loads(answer[answer.index('{'):answer.rindex('}') + 1])
+    ready = _answer(_text(ydl, url.replace('/download/', '/statdownload/') + '&.vrs=1',
+                          accept='application/json'))
     return ready.get('retry_url') or ready.get('download_url') or url
 
 
-def _text(ydl, url: str) -> str:
-    with ydl.urlopen(url) as answer:
+def _answer(text: str) -> dict:
+    """The data in Bandcamp's reply, plain or wrapped in a line of script."""
+    for brace in re.finditer(r'{', text):
+        try:
+            return json.JSONDecoder().raw_decode(text, brace.start())[0]
+        except ValueError:
+            continue   # a brace of the script itself
+    raise ValueError('Bandcamp answered without any data')
+
+
+def _text(ydl, url: str, accept: str = '') -> str:
+    from yt_dlp.networking import Request
+
+    with ydl.urlopen(Request(url, headers={'Accept': accept} if accept else {})) as answer:
         return answer.read().decode('utf-8', 'replace')
 
 
@@ -92,13 +104,14 @@ def _track_number(path: Path) -> Optional[int]:
 
 def use_free_album(album_url: str, ydl_format: str, folder: Path,
                    stopped: Callable[[], bool] = lambda: False,
-                   on_progress: Callable[[int, int], None] = lambda done, total: None) -> int:
+                   on_progress: Callable[[int, int], None] = lambda done, total: None) -> Optional[int]:
     """Fetch the album's free file into `folder` and hand its songs to yt-dlp.
 
     Returns how many songs that gave; 0 when the album isn't free, when its
     songs are free one by one (they are then fetched side by side, which is
-    faster), or when anything goes wrong: the streams are used as usual. The
-    download itself has to allow file:// addresses. Blocking.
+    faster), or when cancelled. None when the album is free but its file could
+    not be had. The streams are used in all those cases. The download itself
+    has to allow file:// addresses. Blocking.
     """
     from backend.utils.ydl_opts_builder import new_ydl
 
@@ -120,7 +133,7 @@ def use_free_album(album_url: str, ydl_format: str, folder: Path,
             wanted, = site_reads.free_files(ydl_format, True)
             address = _file_address(ydl, offer, wanted)
             if not address:
-                return 0
+                raise ValueError(f'Bandcamp does not list it as {wanted}')
             folder.mkdir(parents=True, exist_ok=True)
             packed = folder / 'album.zip'
             _fetch(ydl, address, packed, stopped, on_progress)
@@ -156,4 +169,4 @@ def use_free_album(album_url: str, ydl_format: str, folder: Path,
         return 0
     except Exception as e:
         app_logger.warning(f"Free album file not used, taking the streams: {e}")
-        return 0
+        return None
