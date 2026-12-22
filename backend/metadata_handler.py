@@ -62,6 +62,21 @@ async def _do_extract(url: str) -> Dict[str, Any]:
             metadata_cache.set(url, metadata)
             return metadata
 
+        # A band's front page isn't one release, and reading all of them takes
+        # minutes. Its first album opens, with the others listed beside it.
+        if platform == 'bandcamp' and not re.search(r'/(?:album|track)/', url):
+            from backend.discography import resolve_discography
+            albums = (await resolve_discography(url)).get('albums')
+            if not albums:
+                return {"error": "No albums were found on this page. Paste the "
+                                 "link of one album or song instead."}
+            first = await _do_extract(albums[0]['url'])
+            if 'error' in first:
+                return first
+            metadata = {**first, 'use_url': albums[0]['url']}
+            metadata_cache.set(url, metadata)
+            return metadata
+
         if is_list:
             flat_opts = {
                 'quiet': True, 'no_warnings': True,

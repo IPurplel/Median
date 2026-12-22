@@ -126,17 +126,17 @@ def test_a_restart_carries_on_where_the_album_stopped(server, monkeypatch):
         reached = asyncio.Event()
         real = downloader._fetch_with_fallback
 
-        async def stuck(sources, *a, **k):
+        async def stuck(sources, opts, label, download_id=None):
             if sources[0] == 'u2':
                 reached.set()
-                await asyncio.sleep(60)
-            return await real(sources, *a, **k)
+                while True:   # what the real transfer does once told to stop
+                    downloader._check_cancelled(download_id)
+                    await asyncio.sleep(0.01)
+            return await real(sources, opts, label, download_id)
         monkeypatch.setattr(downloader, '_fetch_with_fallback', stuck)
         i = await qm.enqueue_download(_params())
         await reached.wait()
         await qm.stop_downloads()
-        qm.active_downloads[i].cancel()
-        await asyncio.sleep(0.05)
         monkeypatch.setattr(downloader, '_fetch_with_fallback', real)
         return i
     download_id = asyncio.run(killed())
@@ -157,7 +157,7 @@ def test_a_restart_carries_on_where_the_album_stopped(server, monkeypatch):
 
 def test_a_job_that_keeps_dying_is_given_up(server):
     async def run():
-        i = await qm.enqueue_download(_params(restarts=qm.MAX_RESTARTS))
+        i = await qm.enqueue_download(_params(starts=qm.MAX_STARTS))
         qm.active_downloads.pop(i).cancel()
         assert qm.resume_downloads([i]) == 0
     asyncio.run(run())
@@ -222,3 +222,27 @@ def test_the_player_gets_the_pieces_it_asks_for(server):
     assert ask('bytes=5000-').status_code == 416
     assert ask(track='../secret.mp3').status_code == 400
     assert client.get(url).status_code == 404
+
+
+def test_a_retry_leaves_a_finished_album_of_the_same_name_alone(server, monkeypatch):
+    """The failed job's folder name goes to the next download of that album."""
+    _matches(monkeypatch, {'S1': Match('u1', 0.9), 'S2': Match('u2', 0.9)})
+    good = downloader._fetch_with_fallback
+
+    async def broken(*a, **k):
+        raise RuntimeError('Video unavailable')
+
+    async def run():
+        monkeypatch.setattr(downloader, '_fetch_with_fallback', broken)
+        failed = await qm.enqueue_download(_params())
+        assert (await _finish(failed))['status'] == 'error'
+        monkeypatch.setattr(downloader, '_fetch_with_fallback', good)
+        fine = await _finish(await qm.enqueue_download(_params()))
+        again = await _finish((await qm.retry_download(failed))['download_id'])
+        return Path(fine['file_path']), Path(again['file_path'])
+    fine, again = asyncio.run(run())
+    assert fine != again
+    assert len(list(fine.iterdir())) == len(list(again.iterdir())) == 2
+    # And a folder never consumes itself.
+    downloader._bring_finished_songs(fine, fine, [], check=True)
+    assert fine.is_dir()

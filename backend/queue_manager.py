@@ -462,6 +462,9 @@ async def _run_download(download_id: str, download_params: dict):
     selected_indices = download_params.get('selected_indices')
     edits = download_params.get('edits')
     skip_segments = bool(download_params.get('skip_segments'))
+    # The folder a restart left behind. Used once, because its name can belong
+    # to another download as soon as it is gone.
+    left_behind = [download_params.pop('partial_folder', None) or '']
 
     shown = apply_edits(metadata, edits)
     download_states[download_id] = {
@@ -521,6 +524,7 @@ async def _run_download(download_id: str, download_params: dict):
 
     try:
         update_download_status(download_id, 'downloading', progress=0)
+        _remember_in_request(download_id, 'starts', download_params.get('starts', 0) + 1)
 
         if metadata.get('needs_resolve'):
             download_states[download_id]['message'] = 'Reading album details...'
@@ -569,7 +573,7 @@ async def _run_download(download_id: str, download_params: dict):
                     quality=quality,
                     skip_segments=skip_segments,
                     reuse_from=download_params.get('reuse_from') or '',
-                    partial_folder=download_params.get('partial_folder') or '',
+                    partial_folder=left_behind.pop() if left_behind else '',
                     redo=download_params.get('redo'),
                     on_folder=lambda folder: _remember_in_request(
                         download_id, 'partial_folder', folder),
@@ -613,7 +617,10 @@ async def _run_download(download_id: str, download_params: dict):
         except asyncio.CancelledError:
             raise
         except Exception as first_err:
+            if _stopping:
+                raise
             cleanup_partials(download_id)
+            _remember_in_request(download_id, 'partial_folder', None)
             if _is_permanent_error(first_err):
                 raise
             app_logger.warning(
@@ -732,6 +739,7 @@ async def _run_download(download_id: str, download_params: dict):
             return
         error_msg = explain_ydl_error(str(e))
         cleanup_partials(download_id)
+        _remember_in_request(download_id, 'partial_folder', None)
         update_download_status(download_id, 'error', error_message=error_msg)
         download_states[download_id]['status'] = 'error'
         download_states[download_id]['error_message'] = error_msg
@@ -860,15 +868,20 @@ _stopping = False
 
 # A job that was running each time the server went down may be what takes it
 # down, so it is not started forever.
-MAX_RESTARTS = 3
+MAX_STARTS = 4
 
 
 async def stop_downloads():
     """The server is shutting down: stop the transfers, keep the jobs."""
     global _stopping
     _stopping = bool(active_downloads)
-    for download_id in list(active_downloads):
+    running = dict(active_downloads)
+    for download_id, task in running.items():
         request_cancel(download_id)
+        task.cancel()
+    # Now rather than when the loop closes, so none of them sees its transfer
+    # stop and takes that for a failure to clean up after.
+    await asyncio.gather(*running.values(), return_exceptions=True)
 
 
 def resume_downloads(ids: list) -> int:
@@ -882,9 +895,8 @@ def resume_downloads(ids: list) -> int:
             row = db.execute("SELECT request FROM downloads WHERE id = ?",
                              (download_id,)).fetchone()
             params = json.loads(row['request']) if row and row['request'] else None
-            if not params or params.get('restarts', 0) >= MAX_RESTARTS:
+            if not params or params.get('starts', 0) >= MAX_STARTS:
                 continue
-            params['restarts'] = params.get('restarts', 0) + 1
             db.execute(
                 "UPDATE downloads SET status = 'queued', progress = 0, "
                 "error_message = NULL, request = ? WHERE id = ?",
@@ -901,6 +913,12 @@ def resume_downloads(ids: list) -> int:
     if resumed:
         app_logger.info(f"Resumed {resumed} download(s) after a restart")
     return resumed
+
+
+def _forget_earlier_run(params: dict):
+    """What belongs to one run of a job, not to the job."""
+    for key in ('starts', 'partial_folder'):
+        params.pop(key, None)
 
 
 def get_matches(download_id: str) -> list:
@@ -936,8 +954,8 @@ async def redo_download(download_id: str, picks: Optional[dict] = None) -> Optio
     if not row:
         return None
     params = json.loads(row['request'])
-    for used_up in ('restarts', 'batch_id', 'partial_folder'):
-        params.pop(used_up, None)
+    params.pop('batch_id', None)
+    _forget_earlier_run(params)
     params['reuse_from'] = row['file_path'] or ''
     params['redo'] = sorted(picks or {})
     sources = {m['index']: m for m in json.loads(row['matches'] or '[]')}
@@ -977,7 +995,9 @@ async def retry_download(download_id: str) -> Optional[dict]:
         db.close()
     if not claimed:
         return None
-    new_id = await enqueue_download(json.loads(row['request']))
+    params = json.loads(row['request'])
+    _forget_earlier_run(params)
+    new_id = await enqueue_download(params)
     return {'download_id': new_id, 'title': row['title'], 'artist': row['artist'],
             'batch_id': row['batch_id']}
 

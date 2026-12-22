@@ -84,6 +84,8 @@ def fetch_bandcamp_lyrics(metadata: dict) -> list:
 # then the bio, then the release's own text.
 _BAND_AREAS = [
     re.compile(r'<(ol|ul)[^>]*\bid="band-links"[^>]*>(?P<area>.*?)</\1>', re.S),
+    # The picture across the top of the page, with places on it to click.
+    re.compile(r'<(map)\b[^>]*>(?P<area>.*?)</\1>', re.S),
     re.compile(r'<(p|div)[^>]*\bid="bio-text"[^>]*>(?P<area>.*?)</\1>', re.S),
     re.compile(r'<(div)[^>]*\bclass="[^"]*\btralbum-about\b[^"]*"[^>]*>(?P<area>.*?)</\1>', re.S),
     re.compile(r'<(div)[^>]*\bclass="[^"]*\btralbum-credits\b[^"]*"[^>]*>(?P<area>.*?)</\1>', re.S),

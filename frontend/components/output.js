@@ -84,6 +84,7 @@ function describeOutput(meta, choice, { seconds, frame } = {}) {
     const codec = format === 'webm' ? 'Opus' : 'AAC';
     let sound = kbps ? `${codec} ${kbps} kbps` : `${codec}, best quality`;
     if (copied) sound = kept(sourceSound);
+    else if (sourceSound) sound += `, from ${sourceSound}`;
     return {
       ext: format,
       picture: frame ? `${frame.replace('x', '×')} · cover art` : 'Cover art',
@@ -100,11 +101,21 @@ function describeOutput(meta, choice, { seconds, frame } = {}) {
       picture: '', sound: kept(sourceSound), size: source.size || 0,
     };
   }
-  if (format === 'flac') return { ext: 'flac', picture: '', sound: 'FLAC, lossless', size: 0 };
+  const from = sourceSound ? `, from ${sourceSound}` : '';
+  if (format === 'flac') return { ext: 'flac', picture: '', sound: sourceSound ? `FLAC${from}` : 'FLAC, lossless', size: 0 };
+  // Already the right kind and no bigger than asked for: it is copied, since
+  // turning 128 kbps into 320 adds size and takes quality away.
+  const same = { mp3: ['mp3'], aac: ['mp4a', 'aac'] }[format] || [];
+  if (same.includes((source.acodec || '').toLowerCase()) && source.abr && source.abr <= kbps * 1.1) {
+    return {
+      ext: format === 'aac' ? 'm4a' : format, picture: '',
+      sound: `${sourceSound}, untouched. The site has nothing higher`, size: source.size || atRate(source.abr),
+    };
+  }
   return {
     ext: format === 'aac' ? 'm4a' : format,
     picture: '',
-    sound: `${format.toUpperCase()} ${kbps} kbps`,
+    sound: `${format.toUpperCase()} ${kbps} kbps${from}`,
     size: atRate(kbps),
   };
 }

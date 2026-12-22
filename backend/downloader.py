@@ -786,7 +786,8 @@ def _bring_finished_songs(source: Path, target: Path, tracks: list,
     from backend.utils.ffmpeg_handler import get_media_duration
 
     root = Path(settings.UPLOAD_FOLDER).resolve()
-    if not source.is_dir() or root not in source.resolve().parents:
+    if (not source.is_dir() or root not in source.resolve().parents
+            or source.resolve() == target.resolve()):
         return {}
     lengths = {int(t.get('index') or n): t.get('duration') or 0
                for n, t in enumerate(tracks, 1)}
@@ -1252,11 +1253,12 @@ async def download_playlist(
         # What a restart cut off comes first, then the finished album this one
         # corrects. In a WebM job a song's sound and its video share a name.
         for source, cut_off in ((partial_folder, True), (reuse_from, False)):
-            if not source or (cut_off and download_type == 'cover_audio' and ext == 'webm'):
+            if not source:
                 continue
+            usable = [] if cut_off and download_type == 'cover_audio' and ext == 'webm' else tracks
             skip = set(finished) | (set() if cut_off else set(redo or []))
             finished.update(await asyncio.get_running_loop().run_in_executor(
-                None, _bring_finished_songs, Path(source), album_folder, tracks,
+                None, _bring_finished_songs, Path(source), album_folder, usable,
                 skip, cut_off))
 
         # Tracks matched one-by-one to unrelated sources (a Spotify album, whose

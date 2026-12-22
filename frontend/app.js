@@ -256,8 +256,14 @@ async function validateURL() {
 
   try {
     currentMeta = await api('POST', '/api/validate', { url });
+    const artistPage = !!currentMeta.use_url;
+    if (artistPage) urlInput.value = currentMeta.use_url;
     renderMeta(currentMeta);
     metaSection.classList.remove('hidden');
+    if (artistPage && !$('#discography-option').classList.contains('hidden')) {
+      $('#discography-toggle').checked = true;
+      $('#discography-toggle').dispatchEvent(new Event('change'));
+    }
     metaSection.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
   } catch (err) {
     urlError.textContent = err.message;

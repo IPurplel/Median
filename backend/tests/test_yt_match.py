@@ -310,7 +310,7 @@ def test_match_all_reports_probe_failures_separately(monkeypatch):
 def test_accents_scripts_and_labels_do_not_hide_a_match(title, artist, found):
     right = score_candidate(_c(found, 200, 'x'), title, artist, 200)
     wrong = score_candidate(_c('Another Thing', 200, 'x'), title, artist, 200)
-    assert right >= 0.95 and wrong < CONFIDENT
+    assert right >= 0.9 and wrong < CONFIDENT
 
 
 def test_rendition_words_count_only_as_whole_words():
@@ -338,3 +338,16 @@ def test_a_weak_search_is_followed_by_one_for_the_label_upload(monkeypatch):
     assert match.url == 'https://youtu.be/topic' and len(asked) == 2
     assert match.options[0] == {'url': 'https://youtu.be/topic', 'title': 'Song',
                                 'channel': 'Band - Topic', 'duration': 200}
+
+
+@pytest.mark.parametrize('other', ['Band - Song (Someone Remixes)', 'Band - Song covered by Foo',
+                                   'Band - Song (Remixed)'])
+def test_inflected_rendition_words_count_too(other):
+    assert score_candidate(_c(other, 200, 'x'), 'Song', 'Band', 200) < 0.8
+
+
+def test_the_version_with_the_guest_wins_over_the_solo_one():
+    title = 'Levitating (feat. DaBaby)'
+    solo = score_candidate(_c('Levitating', 203, 'Dua Lipa - Topic'), title, 'Dua Lipa', 203)
+    both = score_candidate(_c('Levitating (feat. DaBaby)', 203, 'Dua Lipa - Topic'), title, 'Dua Lipa', 203)
+    assert CONFIDENT < solo < both

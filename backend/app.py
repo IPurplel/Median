@@ -697,7 +697,8 @@ async def start_download(req: DownloadRequest, request: Request):
     cover_settings_dict = req.cover_settings.dict() if req.cover_settings else None
 
     download_id = await enqueue_download({
-        'url': req.url,
+        # An artist page stands for the album it opened.
+        'url': meta.get('use_url') or req.url,
         'download_type': req.download_type,
         'format': req.format,
         'bitrate': req.bitrate,

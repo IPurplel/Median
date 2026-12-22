@@ -50,9 +50,10 @@ _NOISE_WORDS = {
 _WORD_RE = re.compile(r"[^\W_]+")
 
 # Labels Spotify adds to a title that an upload of the same song rarely has.
+_GUEST_RE = re.compile(
+    r"\s*[(\[](?:feat\.?|ft\.?|featuring|with)\s([^)\]]*)[)\]]", re.IGNORECASE)
 _LABEL_RE = re.compile(
-    r"\s*[(\[](?:feat\.?|ft\.?|featuring|with)\s[^)\]]*[)\]]"
-    r"|\s+-\s+(?:\d{4}\s+)?(?:digital\s+)?remaster(?:ed)?(?:\s+version)?(?:\s+\d{4})?\s*$"
+    r"\s+-\s+(?:\d{4}\s+)?(?:digital\s+)?remaster(?:ed)?(?:\s+version)?(?:\s+\d{4})?\s*$"
     r"|\s*[(\[](?:\d{4}\s+)?(?:digital\s+)?remaster(?:ed)?(?:\s+\d{4})?[)\]]",
     re.IGNORECASE)
 
@@ -75,7 +76,13 @@ def _tokens(text: str) -> set:
 
 
 def _core_title(title: str) -> str:
-    return _LABEL_RE.sub('', title or '').strip() or (title or '')
+    """The song's own name, without guests or remaster labels."""
+    bare = _LABEL_RE.sub('', _GUEST_RE.sub('', title or ''))
+    return bare.strip() or (title or '')
+
+
+def _guests(title: str) -> set:
+    return _tokens(' '.join(_GUEST_RE.findall(title or '')))
 
 
 def _coverage(wanted: set, found: set, text: str = '') -> float:
@@ -95,9 +102,10 @@ def _unspaced(word: str) -> bool:
 
 
 def _variants(text: str) -> set:
-    """The rendition words in a title. Whole words: "Alive" is not live."""
+    """The rendition words in a title. Whole words: "Alive" is not live, but
+    "Remixes" and "covered by" do count."""
     plain = _plain(text)
-    return {w for w in _VARIANT_WORDS if re.search(rf'\b{w}s?\b', plain)}
+    return {w for w in _VARIANT_WORDS if re.search(rf'\b{w}(?:s|es|ed)?\b', plain)}
 
 
 def _is_topic_channel(channel: str) -> bool:
@@ -175,7 +183,11 @@ def score_candidate(candidate: dict, title: str, artist: str,
     if _variants(title) - _variants(cand_title):
         score -= 0.20
 
-    return max(0.0, min(1.0, score))
+    # A version without the guest is another recording, often of the same
+    # length. Taken off last, so it decides between two otherwise perfect ones.
+    guests = _guests(title)
+    missing = 1 - _coverage(guests, found, plain_title) if guests else 0
+    return max(0.0, min(1.0, score) - 0.08 * missing)
 
 
 def _search_query(title: str, artist: str) -> str:
@@ -345,7 +357,7 @@ def match_track_sync(title: str, artist: str, duration: int = 0) -> Optional[Mat
 
     Blocking; call through match_track() from async code.
     """
-    query = _search_query(_core_title(title), artist)
+    query = _search_query(_LABEL_RE.sub('', title or '').strip() or title, artist)
     if not query:
         return None
 

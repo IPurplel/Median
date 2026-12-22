@@ -123,3 +123,28 @@ def test_nothing_is_cut_unless_asked_or_when_the_service_is_down(site, tmp_path,
     segments(OSError('down'))
     (tmp_path / 'b').mkdir()
     assert abs(_run(_video(site), tmp_path / 'b', 'audio', 'mp3', skip_segments=True)[2] - 20) < 0.5
+
+
+@pytest.mark.parametrize('codec,source,fmt,asked,expected', [
+    ('libmp3lame', 320, 'mp3', '128', 128), ('libmp3lame', 320, 'mp3', '192', 192),
+    ('libmp3lame', 320, 'mp3', '320', 320),
+    ('libmp3lame', 128, 'mp3', '320', 128),      # copied, never blown up
+    ('libmp3lame', 320, 'mp3', 'original', 320),
+    ('aac', 256, 'aac', '128', 128), ('aac', 128, 'aac', '320', 128),
+    ('libopus', 128, 'mp3', '320', 320), ('libopus', 128, 'mp3', '256', 256)])
+def test_each_bitrate_gives_what_it_says(tmp_path, codec, source, fmt, asked, expected):
+    from backend.utils.ffmpeg_handler import get_media_info
+    from backend.utils.tag_writer import read_title, write_tags
+    from yt_dlp.postprocessor.ffmpeg import FFmpegExtractAudioPP
+    ext = {'libmp3lame': 'mp3', 'aac': 'm4a', 'libopus': 'webm'}[codec]
+    src = tmp_path / f'x.{ext}'
+    _ffmpeg('-f', 'lavfi', '-i', 'anoisesrc=d=12:r=48000', '-ac', '2', '-c:a', codec,
+            '-b:a', f'{source}k', str(src))
+    opts = y.get_ydl_opts('audio', fmt, asked, str(tmp_path / 'x.%(ext)s'))
+    with y.new_ydl(opts) as ydl:
+        step = next(p for p in ydl._pps['post_process'] if isinstance(p, FFmpegExtractAudioPP))
+        info = step.run({'filepath': str(src), 'ext': ext})[1]
+    got = get_media_info(info['filepath'])
+    assert abs(got['abr'] - expected) <= expected * 0.1, got
+    write_tags(info['filepath'], title='Tagged', artist='', album='', year='', genre='')
+    assert read_title(info['filepath']) == 'Tagged'

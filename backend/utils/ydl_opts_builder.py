@@ -28,6 +28,8 @@ def new_ydl(opts: dict):
     ydl = yt_dlp.YoutubeDL(opts)
     if cookies:
         ydl.save_cookies = lambda: None
+    if opts.get('postprocessors'):
+        _respect_lower_bitrates(ydl)
     if opts.get('writesubtitles'):
         _make_subtitles_optional(ydl)
     if skip:
@@ -39,6 +41,30 @@ _SKIP_KEY = 'median_skip_segments'
 
 # What "Skip ads and talking" cuts, in SponsorBlock's own category names.
 SKIP_CATEGORIES = ('sponsor', 'selfpromo', 'interaction', 'music_offtopic')
+
+
+def _respect_lower_bitrates(ydl):
+    """Convert when the source is the right codec but above the chosen bitrate.
+
+    yt-dlp copies an MP3 whatever its bitrate is, so 128 kbps on a 320 kbps
+    source gave 320. A source at or below the choice is still copied: turning
+    128 kbps into 320 only loses quality.
+    """
+    from yt_dlp.postprocessor.ffmpeg import FFmpegExtractAudioPP
+
+    for step in getattr(ydl, '_pps', {}).get('post_process', ()):
+        wanted = getattr(step, '_preferredquality', None) or 0
+        if not isinstance(step, FFmpegExtractAudioPP) or wanted <= 10:
+            continue
+
+        def codec(path, step=step, wanted=wanted, read=step.get_audio_codec):
+            name = read(path)
+            try:
+                rate = int(step.get_metadata_object(path)['format']['bit_rate'])
+            except Exception:
+                return name
+            return f'{name} above the limit' if rate > wanted * 1100 else name
+        step.get_audio_codec = codec
 
 
 def _make_subtitles_optional(ydl):
@@ -196,7 +222,8 @@ def get_ydl_opts(
                 pp['preferredquality'] = bitrate_val
             postprocessors = [pp]
         elif fmt in ('aac', 'm4a'):
-            pp = {'key': 'FFmpegExtractAudio', 'preferredcodec': 'aac'}
+            # 'aac' would put a raw stream in the .m4a, which holds no tags.
+            pp = {'key': 'FFmpegExtractAudio', 'preferredcodec': 'm4a'}
             if bitrate_val:
                 pp['preferredquality'] = bitrate_val
             postprocessors = [pp]

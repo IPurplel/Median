@@ -138,6 +138,7 @@
     if (row.url !== url) return;   // the link was changed while this was checked
 
     row.meta = meta;
+    if (meta.use_url) row.url = meta.use_url;
     const title = part(row, 'title');
     const artist = meta.artist && meta.artist !== 'Unknown' ? `${meta.artist} — ` : '';
     title.textContent = `${artist}${meta.title || url}`;
