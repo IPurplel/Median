@@ -1013,6 +1013,7 @@ async def download_playlist(
     partial_folder: str = '',
     redo: Optional[list] = None,
     on_folder: Optional[Callable] = None,
+    local_files: bool = False,
 ) -> Dict[str, Any]:
     import yt_dlp
 
@@ -1060,6 +1061,7 @@ async def download_playlist(
                     make_cancel_hook(download_id, merge_hook), quality=quality,
                     skip_segments=skip_segments, extras=False,
                 )
+                ydl_opts['enable_file_urls'] = local_files
                 # Same fallback ladder as separate-track downloads: the
                 # matched runner-ups ride along, so one dead primary costs the
                 # merge one track at most (BE-002).
@@ -1325,6 +1327,7 @@ async def download_playlist(
                 # entry unless told otherwise — its CLI defaults to this (BE-020).
                 ydl_opts['ignoreerrors'] = 'only_download'
                 ydl_opts['logger'] = errors
+                ydl_opts['enable_file_urls'] = local_files
                 ydl_opts['match_filter'] = before_each
                 ydl_opts['progress_hooks'] = [hook, make_cancel_hook(download_id)]
                 with new_ydl(ydl_opts) as ydl:

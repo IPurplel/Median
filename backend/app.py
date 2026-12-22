@@ -664,6 +664,7 @@ def _apply_track_selection(meta: dict, selected: Optional[List[int]]):
         return meta, None  # everything ticked — same as a normal download
 
     meta = dict(meta)
+    meta.setdefault('album_track_count', len(tracks))
     meta['tracks'] = [tracks[i - 1] for i in indices]
     meta['track_count'] = len(indices)
     meta['total_duration'] = sum((t.get('duration') or 0) for t in meta['tracks'])

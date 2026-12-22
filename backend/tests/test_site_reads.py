@@ -123,7 +123,7 @@ def test_only_the_chosen_free_file_is_asked_for(fmt, bitrate, want):
             return {'retry_url': url} if len(asked) > 1 else None   # refused at first
     ie = Site()
     with new_ydl({**QUIET, 'format': get_ydl_opts('audio', fmt, bitrate, 'x')['format']}) as ydl:
-        site_reads._read_pages_once(ie, site_reads._free_files(ydl, True))
+        site_reads._read_pages_once(ie, site_reads.free_files(ydl.params['format'], True))
     got = [f for f in ('mp3-320', 'wav', 'falac', 'aac-hi', 'flac')
            if ie._download_json('https://x/statdownload/y', '1', f'Downloading {f} JSON')]
     assert got == [want] and asked == [f'Downloading {want} JSON'] * 2

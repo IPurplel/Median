@@ -66,7 +66,7 @@ def clean_url(url: str) -> str:
     return (url or '').split('#')[0].split('?')[0].rstrip('/').replace('http://', 'https://')
 
 
-def _tralbum(page: str) -> dict:
+def read_tralbum(page: str) -> dict:
     found = re.search(r'data-tralbum=(["\'])(.*?)\1', page or '', re.S)
     try:
         return json.loads(html.unescape(found.group(2))) if found else {}
@@ -81,7 +81,7 @@ def bandcamp_page(url: str, fetch) -> str:
         page = _pages.get(url)
         if page is None:
             page = fetch() or ''
-            if _tralbum(page):
+            if read_tralbum(page):
                 _pages.put(url, page)
         return page
 
@@ -91,11 +91,11 @@ def songs_without_lyrics(album_url: str) -> set:
     from urllib.parse import urljoin
     page = _pages.get(clean_url(album_url))
     return {clean_url(urljoin(album_url, t['title_link']))
-            for t in _tralbum(page).get('trackinfo') or []
+            for t in read_tralbum(page).get('trackinfo') or []
             if t.get('title_link') and t.get('has_lyrics') is False}
 
 
-def _songs_from_album(ie, album_url: str, page: str) -> tuple:
+def songs_from_album(album_url: str, page: str) -> tuple:
     """What the songs' own pages would have given, read from the album's.
 
     Returns ({song address: result}, whether that is all there is). A free
@@ -104,7 +104,7 @@ def _songs_from_album(ie, album_url: str, page: str) -> tuple:
     from yt_dlp.utils import float_or_none, int_or_none, str_or_none, unified_timestamp
     from urllib.parse import urljoin
 
-    album = _tralbum(page)
+    album = read_tralbum(page)
     current = album.get('current') or {}
     complete = not (album.get('freeDownloadPage') or any(
         s.get('has_free_download') or s.get('free_album_download')
@@ -128,7 +128,7 @@ def _songs_from_album(ie, album_url: str, page: str) -> tuple:
             'album': current.get('title'), 'album_artist': artist,
             'uploader_id': host.split('.')[0], 'uploader_url': f'https://{host}',
             'thumbnail': (f'https://f4.bcbits.com/img/a{int(art):010d}_10.jpg' if art
-                          else ie._og_search_thumbnail(page, default=None)),
+                          else None),
             'timestamp': unified_timestamp(
                 current.get('publish_date') or album.get('album_publish_date')),
             'release_timestamp': unified_timestamp(
@@ -146,7 +146,12 @@ def _songs_from_album(ie, album_url: str, page: str) -> tuple:
     return songs, complete
 
 
-def _free_files(ydl, downloading: bool) -> tuple:
+def offer_song(address: str, info: dict):
+    """Give the next download of a song this result instead of its page's."""
+    _results.put(('Bandcamp', clean_url(address)), info)
+
+
+def free_files(chosen, downloading: bool) -> tuple:
     """Which files of a free download to ask for: the one this job will take.
 
     Bandcamp offers ten, and yt-dlp asks for the address of each: six seconds a
@@ -155,8 +160,7 @@ def _free_files(ydl, downloading: bool) -> tuple:
     """
     if not downloading:
         return 'flac', 'mp3-320', 'aac-hi'
-    chosen = str(ydl.params.get('format') or '')
-    return (next((f for f in ('mp3-320', 'aac-hi') if f in chosen), 'flac'),)
+    return (next((f for f in ('mp3-320', 'aac-hi') if f in str(chosen or '')), 'flac'),)
 
 
 def share_reads(ydl):
@@ -173,7 +177,7 @@ def share_reads(ydl):
         if key not in ready:
             ie = find(key)
             if key in ('Bandcamp', 'BandcampAlbum'):
-                _read_pages_once(ie, _free_files(ydl, downloading))
+                _read_pages_once(ie, free_files(ydl.params.get('format'), downloading))
             if key in ('Bandcamp', 'BandcampAlbum', 'Soundcloud', 'SoundcloudSet', 'Youtube'):
                 _remember_results(ie, key, downloading)
             ready[key] = ie
@@ -228,7 +232,7 @@ def _remember_results(ie, key: str, downloading: bool):
                     return known   # a live stream, for one, can't be kept
         if key == 'BandcampAlbum':
             try:
-                songs, complete = _songs_from_album(ie, url, _pages.get(clean_url(url)) or '')
+                songs, complete = songs_from_album(url, _pages.get(clean_url(url)) or '')
                 for song, info in songs.items():
                     where = ('Bandcamp', song) if complete else ('Bandcamp', song, 'preview')
                     _results.put(where, info)

@@ -2,12 +2,14 @@ import asyncio
 import threading
 import uuid
 import json
+import shutil
 from datetime import datetime
 from pathlib import Path
 from typing import Dict, Optional, Any
 from backend.db_models import get_db, row_to_dict
+from backend.utils.free_album import use_free_album
 from backend.utils.site_reads import forget_reads
-from backend.utils.ydl_opts_builder import explain_ydl_error, is_bot_check
+from backend.utils.ydl_opts_builder import explain_ydl_error, get_ydl_opts, is_bot_check
 from backend.downloader import (
     download_single, download_playlist, verify_delivery, NOT_A_VIDEO,
     cleanup_partials, discard_temp_entries,
@@ -16,6 +18,7 @@ from backend.downloader import (
 )
 from backend.metadata_handler import extract_metadata
 from backend.logger import app_logger
+from backend.utils.file_organizer import format_file_size
 from backend.config import settings
 from backend.utils.edits import apply_edits, apply_edits_to_files
 
@@ -493,6 +496,7 @@ async def _run_download(download_id: str, download_params: dict):
     edits = download_params.get('edits')
     skip_segments = bool(download_params.get('skip_segments'))
     finding_words = None
+    free_folder = None
     words_stop = threading.Event()
     # The folder a restart left behind. Used once, because its name can belong
     # to another download as soon as it is gone.
@@ -596,8 +600,35 @@ async def _run_download(download_id: str, download_params: dict):
         finding_words = asyncio.create_task(_find_words(
             metadata, download_type == 'cover_audio' and lengths_known, words_stop))
 
+        async def get_free_album():
+            """A free album that is only offered whole, in full quality."""
+            nonlocal free_folder
+            wanted = len(selected_indices or []) or wanted_songs
+            if (metadata.get('platform') != 'bandcamp' or free_folder
+                    or wanted * 2 < (metadata.get('album_track_count') or wanted_songs)):
+                return
+            free_folder = Path(settings.UPLOAD_FOLDER) / f'_concat_free_{uuid.uuid4().hex}'
+            _register_temp(download_id, 'dir', free_folder)
+            loop = asyncio.get_running_loop()
+            started, shown_at = loop.time(), [0.0]
+
+            def on_progress(done: int, total: int):
+                now = loop.time()
+                if now - shown_at[0] < 0.5:
+                    return
+                shown_at[0] = now
+                share = f' {done * 100 // total}%' if total else ''
+                asyncio.run_coroutine_threadsafe(progress_callback(
+                    0, f'Getting the album in full quality...{share}',
+                    speed=f'{format_file_size(int(done / max(now - started, 0.1)))}/s'), loop)
+            fmt_wanted = get_ydl_opts(download_type, fmt, bitrate, '')['format']
+            await loop.run_in_executor(
+                None, use_free_album, download_url, fmt_wanted, free_folder,
+                _cancel_event(download_id).is_set, on_progress)
+
         async def _attempt():
             if is_playlist:
+                await get_free_album()
                 return await download_playlist(
                     download_url, download_type, fmt, bitrate, metadata,
                     concatenate=concatenate,
@@ -615,6 +646,7 @@ async def _run_download(download_id: str, download_params: dict):
                     redo=download_params.get('redo'),
                     on_folder=lambda folder: _remember_in_request(
                         download_id, 'partial_folder', folder),
+                    local_files=bool(free_folder),
                 )
             return await download_single(
                 download_url, download_type, fmt, bitrate, metadata,
@@ -769,6 +801,8 @@ async def _run_download(download_id: str, download_params: dict):
         app_logger.error(f"Download error [{download_id[:8]}]: {error_msg}")
     finally:
         words_stop.set()
+        if free_folder:
+            shutil.rmtree(free_folder, ignore_errors=True)
         if finding_words:
             finding_words.cancel()
         discard_temp_entries(download_id)
