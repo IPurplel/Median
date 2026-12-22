@@ -10,7 +10,7 @@ from backend.downloader import (
     download_single, download_playlist, verify_delivery, NOT_A_VIDEO,
     cleanup_partials, discard_temp_entries,
     take_temp_entries, remove_temp_entries, late_cleanup_entries,
-    request_cancel, _clear_cancel,
+    request_cancel, _clear_cancel, _cancel_event, _register_temp,
 )
 from backend.metadata_handler import extract_metadata
 from backend.logger import app_logger
@@ -152,6 +152,7 @@ def update_download_status(
         updates['media_info'] = json.dumps(media_info)
     if status == 'completed':
         updates["completed_at"] = "datetime('now')"
+    if status in ('completed', 'cancelled', 'cleaned'):
         updates['request'] = None   # nothing left to retry
     if status in ('completed', 'error', 'cancelled', 'cleaned'):
         # Nothing is still being estimated once the job has stopped — leaving
@@ -562,6 +563,11 @@ async def _run_download(download_id: str, download_params: dict):
             result = await _attempt()
             media_info = await _verify(result)
 
+        # From here the file has its final name. A cancel still removes it.
+        if result.get('file_path') and Path(result['file_path']).is_file():
+            _register_temp(download_id, 'stem', result['file_path'])
+        cancelled = _cancel_event(download_id)
+
         # Bandcamp publishes lyrics on each track page, and bands link their
         # YouTube channel there — fetch both for the description.md. Non-fatal,
         # and only after the download itself.
@@ -589,6 +595,7 @@ async def _run_download(download_id: str, download_params: dict):
                 await progress_callback(99, "Adding lyrics...", speed='', eta='')
                 tagged = await asyncio.get_running_loop().run_in_executor(
                     None, add_lyrics_to_download, result['file_path'], metadata, lyrics,
+                    cancelled.is_set,
                 )
                 if tagged:
                     app_logger.info(f"Lyrics added to {tagged} video(s)")
@@ -832,6 +839,7 @@ def get_download_status(download_id: str) -> Optional[dict]:
         ).fetchone()
         d = row_to_dict(row)
         if d:
+            d.pop('request', None)   # the whole tracklist, only for a retry
             # Map DB column names to the same keys the frontend expects from in-memory state
             d.setdefault('total_tracks', d.get('playlist_count', 0) or 0)
             d['is_playlist'] = bool(d.get('is_playlist'))
@@ -857,6 +865,7 @@ def get_queue() -> list:
         result = [row_to_dict(r) for r in rows]
 
         for item in result:
+            item.pop('request', None)
             item['warnings'] = _parse_warnings(item.get('warnings'))
             if item['id'] in download_states:
                 item.update(download_states[item['id']])

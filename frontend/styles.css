@@ -31,6 +31,7 @@
   --red: #ff4f6b;
   --yellow: #ffc94f;
   --success: #5cc8ff;
+  --on-accent: #000;
   --blue: #4faeff;
 
   --radius: 12px;
@@ -59,6 +60,7 @@
 
   --accent: #0066ff;
   --success: #0077b6;
+  --on-accent: #fff;
   --accent-2: #00b4d8;
   --accent-dim: rgba(0,102,255,0.08);
   --accent-glow: 0 0 20px rgba(0,102,255,0.15);
@@ -178,6 +180,7 @@
   --text-3: #a89682;
   --accent: #8c5a3a;
   --success: #1f7a96;
+  --on-accent: #fff;
   --accent-2: #c9a227;
   --accent-dim: rgba(140,90,58,0.1);
   --accent-glow: 0 0 20px rgba(140,90,58,0.18);
@@ -374,7 +377,7 @@ body {
 .btn-validate {
   padding: 0 20px;
   background: var(--accent);
-  color: #000;
+  color: var(--on-accent);
   border: none;
   border-radius: var(--radius-sm);
   font-family: var(--font-display);
@@ -398,8 +401,8 @@ body {
 .btn-spinner {
   width: 16px;
   height: 16px;
-  border: 2px solid rgba(0,0,0,0.3);
-  border-top-color: #000;
+  border: 2px solid color-mix(in srgb, var(--on-accent) 30%, transparent);
+  border-top-color: var(--on-accent);
   border-radius: 50%;
   animation: spin 0.7s linear infinite;
   position: absolute;
@@ -515,7 +518,7 @@ body {
   padding: 2px 6px;
   border-radius: 4px;
   background: var(--accent);
-  color: #000;
+  color: var(--on-accent);
 }
 
 .meta-info {
@@ -674,7 +677,7 @@ body {
   min-width: 96px;
   padding: 7px 14px;
   background: var(--accent);
-  color: #000;
+  color: var(--on-accent);
   border: none;
   border-radius: var(--radius-xs);
   font-family: var(--font-display);
@@ -1075,7 +1078,7 @@ body {
   gap: 8px;
   padding: 14px 24px;
   background: var(--accent);
-  color: #000;
+  color: var(--on-accent);
   border: none;
   border-radius: var(--radius-sm);
   font-family: var(--font-display);
@@ -1711,6 +1714,10 @@ body {
 @media (max-width: 680px) {
   .header-inner { padding: 0 16px; gap: 12px; }
   .platform-name { display: none; }
+  /* The buttons don't fit beside the sites on a phone. */
+  .header-inner { height: auto; padding: 10px 16px; flex-wrap: wrap; justify-content: space-between; }
+  .platform-status { order: 3; flex-basis: 100%; }
+  .output-facts { grid-template-columns: 1fr 1fr; }
   .container { gap: 14px; }
   .app-main { padding: 20px 16px 60px; }
   .meta-card { flex-direction: column; }

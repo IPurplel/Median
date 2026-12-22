@@ -231,3 +231,57 @@ def test_retry_repeats_the_same_options_once(db_env, monkeypatch):
         await asyncio.sleep(0)
     asyncio.run(run())
     assert started[1] == json.loads(json.dumps(params))
+
+
+def _tone(path, *extra, seconds=3, rate=44100, channels=2):
+    subprocess.run(['ffmpeg', '-v', 'error', '-y', '-f', 'lavfi', '-i',
+                    f'sine=frequency=330:duration={seconds}:sample_rate={rate}',
+                    '-ac', str(channels), *extra, str(path)], check=True)
+    return str(path)
+
+
+def _picture(path):
+    from PIL import Image
+    Image.new('RGB', (320, 320), (90, 60, 140)).save(path)
+    return str(path)
+
+
+def test_mono_song_becomes_a_webm_video(tmp_path):
+    from backend.concatenation_engine import create_cover_audio_video
+    from backend.utils.ffmpeg_handler import get_media_info
+    out = tmp_path / 'v.webm'
+    assert asyncio.run(create_cover_audio_video(
+        [_tone(tmp_path / 'a.mp3', channels=1)], _picture(tmp_path / 'c.png'),
+        str(out), [{'title': 'a', 'duration': 3}], bitrate='320'))
+    assert get_media_info(str(out))['acodec'] == 'opus'
+
+
+def test_crossfaded_mkv_is_not_saved_as_flac(tmp_path):
+    from backend.concatenation_engine import create_cover_audio_video
+    from backend.utils.ffmpeg_handler import get_media_info
+    songs = [_tone(tmp_path / f'{n}.m4a', '-c:a', 'aac', seconds=5) for n in 'ab']
+    out = tmp_path / 'v.mkv'
+    assert asyncio.run(create_cover_audio_video(
+        songs, _picture(tmp_path / 'c.png'), str(out),
+        [{'title': n, 'duration': 5} for n in 'ab'],
+        crossfade=True, crossfade_duration=1, bitrate='original'))
+    assert get_media_info(str(out))['acodec'] == 'aac'
+
+
+def test_mixed_songs_keep_the_chosen_bitrate(tmp_path):
+    from backend.concatenation_engine import _merge_audio, _audio_signature
+    from backend.utils.ffmpeg_handler import get_media_info
+    songs = [_tone(tmp_path / 'a.mp3'), _tone(tmp_path / 'b.mp3'),
+             _tone(tmp_path / 'c.mp3', channels=1, rate=22050)]
+    out = str(tmp_path / 'all.mp3')
+    assert asyncio.run(_merge_audio(songs, out, [], bitrate='128')) == 0.0
+    assert int(_audio_signature(out)[1]) == 44100
+    assert get_media_info(out)['abr'] <= 140
+
+
+def test_cancelled_file_with_brackets_is_removed(tmp_path):
+    from backend import downloader as d
+    f = tmp_path / 'Band - Song [Live].mp4'
+    f.write_bytes(b'x')
+    d.remove_temp_entries([('stem', str(f))])
+    assert not f.exists()

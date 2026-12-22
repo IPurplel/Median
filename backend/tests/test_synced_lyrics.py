@@ -56,7 +56,7 @@ def test_lookup_stops_when_asked_to_and_keeps_the_bands_own_text(monkeypatch, tm
         {'index': 1, 'title': 'Song 1', 'duration': 5}, {'index': 2, 'title': 'Song 2', 'duration': 5}]}
     sl.add_lyrics_to_download(str(tmp_path), meta, [{'title': 'Song 2', 'lyrics': 'own'}])
     assert len(calls) == 1
-    assert saved[1][1:] == ('', 'own')
+    assert saved[1][1:3] == ('', 'own')
 
 
 def test_lookup_can_be_switched_off(monkeypatch, tmp_path):
@@ -85,3 +85,30 @@ def test_track_is_added_but_off(tmp_path, ext, codecs):
     tags = {k.lower(): v for k, v in probe['format']['tags'].items()}
     assert 'Cold light' in (tags.get('lyrics') or tags.get('lyrics-eng') or '')
     assert [f.name for f in tmp_path.iterdir()] == [video.name]
+
+
+def test_unreachable_service_is_asked_once(monkeypatch, tmp_path):
+    from backend.utils import synced_lyrics as sl
+    calls = []
+
+    def down(*a, **k):
+        calls.append(1)
+        raise TimeoutError('slow')
+    monkeypatch.setattr(sl.urllib.request, 'urlopen', down)
+    monkeypatch.setattr(sl.settings, 'LYRICS_LOOKUP', True)
+    tracks = [{'index': n, 'title': f's{n}', 'duration': 100} for n in range(1, 6)]
+    sl.add_lyrics_to_download(str(tmp_path), {
+        'is_playlist': True, 'artist': 'x', 'album': 'y', 'tracks': tracks})
+    assert len(calls) == 1
+
+
+def test_cancel_leaves_the_video_alone(tmp_path):
+    from backend.utils import synced_lyrics as sl
+    video = tmp_path / 'v.mkv'
+    subprocess.run(['ffmpeg', '-v', 'error', '-f', 'lavfi', '-i', 'color=s=64x64:d=2:r=5',
+                    str(video)], check=True)
+    before = video.read_bytes()
+    assert not sl.add_to_video(str(video), '1\n00:00:00,000 --> 00:00:01,000\nhi\n', '',
+                               lambda: True)
+    assert video.read_bytes() == before
+    assert [f.name for f in tmp_path.iterdir()] == ['v.mkv']

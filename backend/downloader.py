@@ -1,7 +1,9 @@
 import asyncio
 import os
 import threading
+from concurrent.futures import ThreadPoolExecutor
 import uuid
+import glob
 import shutil
 from pathlib import Path
 from typing import Optional, Dict, Any, Callable
@@ -127,6 +129,15 @@ NO_COVER = (
 
 _cancel_flags: Dict[str, threading.Event] = {}
 
+# Downloads hold a thread for as long as they run. In asyncio's shared pool,
+# which is small on a small server, they would leave none for checking links or
+# rendering, so they have their own.
+_download_pool = ThreadPoolExecutor(
+    max_workers=max(1, settings.MAX_CONCURRENT_DOWNLOADS)
+    * max(1, settings.ALBUM_PARALLEL_TRACKS),
+    thread_name_prefix='download',
+)
+
 
 def request_cancel(download_id: Optional[str]) -> None:
     """Mark a download as cancelled so in-flight yt-dlp hooks abort."""
@@ -241,7 +252,7 @@ def remove_temp_entries(entries: list, download_id: str = '') -> int:
                     shutil.rmtree(str(path), ignore_errors=True)
                     removed += 1
             elif kind == 'stem':
-                for f in path.parent.glob(path.name + '*'):
+                for f in path.parent.glob(glob.escape(path.name) + '*'):
                     try:
                         f.unlink()
                         removed += 1
@@ -663,7 +674,7 @@ async def _fetch_with_fallback(
                 with new_ydl(o) as ydl:
                     ydl.download([u])
             try:
-                await loop.run_in_executor(None, _dl)
+                await loop.run_in_executor(_download_pool, _dl)
                 if source_index or attempt > 1:
                     app_logger.info(
                         f"{label} succeeded on "
@@ -1209,6 +1220,13 @@ async def download_playlist(
                 elif d['status'] == 'finished':
                     progress.finish(i)
 
+            cancelled = _cancel_event(download_id)
+
+            def before_each(info, *, incomplete=False):
+                # Progress hooks only run during a transfer. Without this, a
+                # worker between songs would start the next one after a cancel.
+                _raise_if_set(cancelled)
+
             def _download(items: Optional[list], errors: _YdlErrorLog):
                 ydl_opts = get_ydl_opts(
                     download_type, fmt, bitrate,
@@ -1225,6 +1243,7 @@ async def download_playlist(
                 # entry unless told otherwise — its CLI defaults to this (BE-020).
                 ydl_opts['ignoreerrors'] = 'only_download'
                 ydl_opts['logger'] = errors
+                ydl_opts['match_filter'] = before_each
                 ydl_opts['progress_hooks'] = [hook, make_cancel_hook(download_id)]
                 with new_ydl(ydl_opts) as ydl:
                     ydl.download([url])
@@ -1233,12 +1252,12 @@ async def download_playlist(
             track_errors = _YdlErrorLog()
             if workers == 1:
                 await loop.run_in_executor(
-                    None, _download, selected_indices or None, track_errors)
+                    _download_pool, _download, selected_indices or None, track_errors)
             else:
                 shares = [numbers[n::workers] for n in range(workers)]
                 logs = [_YdlErrorLog() for _ in shares]
                 results = await asyncio.gather(*[
-                    loop.run_in_executor(None, _download, share, log)
+                    loop.run_in_executor(_download_pool, _download, share, log)
                     for share, log in zip(shares, logs)
                 ], return_exceptions=True)
                 _check_cancelled(download_id)
@@ -1253,7 +1272,8 @@ async def download_playlist(
                             f"{len(missing)} track(s) refused side by side, retrying one by one")
                         await asyncio.sleep(5)
                         track_errors = _YdlErrorLog()
-                        await loop.run_in_executor(None, _download, missing, track_errors)
+                        await loop.run_in_executor(
+                            _download_pool, _download, missing, track_errors)
             _check_cancelled(download_id)
 
             if track_errors.messages:

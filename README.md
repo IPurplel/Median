@@ -16,18 +16,20 @@ Supports **YouTube**, **SoundCloud**, **Bandcamp**, and **Spotify**\* — runs e
 |---|---|
 | 🎵 **Audio** | MP3, FLAC, AAC · 128 / 192 / 256 / 320 kbps · or **Original**, which copies the source stream without re-encoding it (smaller files, no generation loss) |
 | 🟢 **Spotify Links** | Paste a track, album, playlist or artist URL · the tracklist, cover art and exact durations come from Spotify, the audio from YouTube · files land properly tagged with real titles, artists, album and track numbers instead of `Song (Official Video)` · matches are picked by duration so an album version isn't swapped for the radio edit, and a shaky match is flagged rather than passed off · no account, API key or subscription needed |
-| 🎬 **Video** | MP4, MKV, WebM |
-| 🖼️ **Cover + Audio** | Album art looped as the video stream alongside the audio · MP4 / MKV / WebM · single tracks or full albums |
+| 🎬 **Video** | MP4, MKV, WebM · 1080p by default, up to 4K when the video has it · a chosen video format is always delivered as video, never quietly as MP3 |
+| 🖼️ **Cover + Audio** | A video made from the album art, for single tracks or full albums · MP4 / MKV / WebM · the art is never enlarged, and AAC audio goes into MP4 untouched · choosing MP4 for a SoundCloud or Bandcamp link makes this video |
 | 🏷️ **Tags & Cover Art** | Title, artist, album, year, genre, and cover embedded in every format that supports it (ID3 / Vorbis / MP4 atom / MKV attachment) · WebM can't embed art, so a sidecar cover + note is provided instead |
-| 📀 **Playlists** | Full album downloads · optional single-file merge with chapter markers · track order and chapters always match the album |
+| 🔗 **Several Links** | One row per link, each with its own format and download button |
+| 👁️ **Preview** | The exact file name, picture size, sound and approximate size before you download · a note when you already downloaded the link |
+| 📀 **Playlists** | Full album downloads · optional single-file merge with chapter markers · track order and chapters always match the album · SoundCloud and Bandcamp albums download three songs at a time |
 | ☑️ **Pick Your Tracks** | Every track on an album is listed with a tick box — untick the songs you don't want and only the rest are downloaded · works for separate tracks and merged files alike · picked songs keep their original album track numbers |
 | 🗂️ **Whole Discography** | Paste one album URL (or a Spotify artist link) and queue every album by that artist · pick which ones from a checklist · each album lands in its own folder with its own cover, tags and `description.md` · grab the lot afterwards as one zip named after the band, a folder per album · albums that failed are listed inside the archive rather than quietly missing · a batch is remembered by the server, so refreshing the page or coming back hours later still gets you the zip |
 | 📥 **Sensible Delivery** | A single track, or an album merged into one file, downloads as plain playable audio — you only get a ZIP when there's genuinely more than one file to carry · large downloads stream to disk instead of being buffered in the browser, so they show real progress and can resume |
-| 🔁 **Resilient Downloads** | Transient failures (expired URLs, dropped connections, `HTTP 416` from a stale resume) are retried once automatically on a clean slate · failures that a retry can't fix are recognised and not re-attempted · half-written `.part` files are deleted when a download fails or is cancelled, and a scheduled sweep clears any stragglers |
+| 🔁 **Resilient Downloads** | Transient failures (expired URLs, dropped connections, `HTTP 416` from a stale resume) are retried once automatically on a clean slate · failures that a retry can't fix are recognised and not re-attempted · a **Retry** button repeats a failed download with the same options · half-written `.part` files are deleted when a download fails or is cancelled, and a scheduled sweep clears any stragglers |
 | 🎚️ **Crossfade** | Blend merged tracks into each other (0.5–12s, audio & video) · chapter times auto-corrected for the overlap · falls back to hard cuts with a visible note when not feasible |
 | 📑 **Chapters & Description** | Chapter table on finished merges with one-click *Copy for YouTube description* · optional `description.md` bundled in the zip: tracklist, lyrics, source link, release date, hashtag tags, and artist credits · in a discography zip every album gets its own, inside its folder — written a second time if the first attempt fell over, since a generated file has no copy on disk to fall back on |
-| 📝 **Lyrics** | Bandcamp lyrics fetched automatically and embedded in the media tags (ID3 USLT / ©lyr / Vorbis) per track — combined into one tag for merged albums — plus included in `description.md` |
-| 🎨 **Custom Covers** | Upload your own image · 1:1, 4:3, 16:9, 9:16, Original ratio · 480p / 720p / 1080p / Original resolution |
+| 📝 **Lyrics** | Bandcamp lyrics fetched automatically and embedded in the media tags (ID3 USLT / ©lyr / Vorbis) per track — combined into one tag for merged albums — plus included in `description.md` · cover videos also get a lyrics track you can switch on in the player, when [LRCLIB](https://lrclib.net) has timed lyrics for the song |
+| 🎨 **Custom Covers** | Upload your own image · 1:1, 4:3, 16:9, 9:16, Original ratio · 480p / 720p / 1080p / Original resolution · empty space filled with the blurred cover (adjustable) or a color taken from it |
 | ⏱️ **Time Remaining** | Live countdown and transfer rate while a download runs · album estimates are weighted by track length, so a 30-second interlude doesn't skew them · shown only once there's enough evidence to be worth trusting, and never for a phase whose duration isn't knowable |
 | 📋 **History** | Every download logged with size and format · re-download button while the file is still on the server |
 | 🌈 **Themes** | Dark / light toggle plus six extra color themes cycled with one button |
@@ -35,6 +37,7 @@ Supports **YouTube**, **SoundCloud**, **Bandcamp**, and **Spotify**\* — runs e
 | 📊 **Statistics** | Per-platform and per-artist download totals |
 | 💾 **Backups** | One-click backup and restore |
 | 🧹 **Auto-cleanup** | Files deleted after a configurable interval · mark files as "Keep" to exempt · discography batches are held until you collect the zip, then removed minutes later · a **Clean now** button frees everything immediately when the disk fills up, optionally including files Median has no record of, and always leaving in-progress downloads alone |
+| 🔔 **Notifications** | Optional browser notification when a download finishes (needs `localhost` or HTTPS) |
 | 🔄 **Reproducible updates** | yt-dlp is pinned in the image — `docker compose build --pull` picks up a new release |
 | 🔒 **Optional Auth** | Protect your instance with a bearer token |
 
@@ -49,8 +52,8 @@ Supports **YouTube**, **SoundCloud**, **Bandcamp**, and **Spotify**\* — runs e
 ### 1. Clone
 
 ```bash
-git clone https://github.com/IPurplel/Median.git
-cd Median
+git clone https://github.com/IPurplel/Median-2.git
+cd Median-2
 ```
 
 ### 2. Configure
@@ -60,6 +63,13 @@ cp .env.example .env
 ```
 
 The defaults work out of the box. See [Configuration](#️-configuration) for all options.
+
+To run it beside another copy of Median, set these two in `.env` first. Each copy keeps its own downloads and database.
+
+```bash
+PORT=8081
+MEDIAN_NAME=median2
+```
 
 ### 3. Start
 
@@ -84,6 +94,9 @@ All options live in `.env`. None are required — the defaults are production-re
 | Variable | Default | Description |
 |---|---|---|
 | `PORT` | `8080` | External port served by nginx |
+| `MEDIAN_NAME` | `median` | Container name; change it to run two copies side by side |
+| `ALBUM_PARALLEL_TRACKS` | `3` | Songs downloaded at once for one SoundCloud or Bandcamp album |
+| `LYRICS_LOOKUP` | `true` | Look up timed lyrics on lrclib.net for cover videos. Sends each song's artist, title, album and length |
 | `UPLOAD_FOLDER` | `/app/downloads` | Where downloaded files are stored |
 | `BACKUP_FOLDER` | `/app/backups` | Where backup ZIPs are stored |
 | `DATABASE_PATH` | `/app/database/median.db` | SQLite database path |
@@ -275,6 +288,7 @@ The full API is served at `/api/`. Key endpoints:
 | `GET` | `/api/download/{id}/status` | Poll download status |
 | `GET` | `/api/downloads/status?ids=` | Poll many downloads in one request (used by discography batches) |
 | `GET` | `/api/download/{id}/events` | Server-sent events stream for live progress |
+| `POST` | `/api/download/{id}/retry` | Queue a failed download again with the same options |
 | `POST` | `/api/download/{id}/keep` | Mark a file to skip auto-cleanup |
 | `GET` | `/api/cleanup/preview` | How many files and how much space a manual cleanup would free |
 | `POST` | `/api/cleanup/now` | Delete every finished download immediately (skips anything still downloading) · `?include_orphans=true` also removes files Median has no record of |

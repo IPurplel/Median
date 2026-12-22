@@ -157,7 +157,9 @@ def _audio_encoder_args(out_ext, bitrate=""):
     if ext == 'wav':
         return ['-c:a', 'pcm_s16le']
     if ext in ('ogg', 'opus', 'webm'):
-        return ['-c:a', 'libopus', '-b:a', br or '192k']
+        # Opus takes at most 256k per channel, and gains nothing above it.
+        rate = min(int(br[:-1]), 256) if br[:-1].isdigit() else 192
+        return ['-c:a', 'libopus', '-b:a', f'{rate}k']
     if ext in ('m4a', 'aac', 'mp4', 'mkv'):
         return ['-c:a', 'aac', '-b:a', br or settings.AUDIO_BITRATE_DEFAULT]
     return ['-c:a', 'libmp3lame', '-b:a', br or settings.AUDIO_BITRATE_DEFAULT]
@@ -253,10 +255,16 @@ def _audio_signature(file_path):
     return None
 
 
-async def _run_joined_audio(loop, input_files, output_path):
+async def _run_joined_audio(loop, input_files, output_path, bitrate='', signatures=()):
     """Join tracks of differing codecs: decode, conform, encode once."""
     n = len(input_files)
-    rate = 48000
+    # Most of the album stays at its own sample rate. Opus only has 48 kHz, and
+    # MP3 goes no higher.
+    rates = [int(sig[1]) for sig in signatures if sig and sig[1]]
+    rate = max(set(rates), key=rates.count) if rates else 48000
+    ext = Path(output_path).suffix.lower()
+    if ext in ('.opus', '.ogg', '.webm') or (rate > 48000 and ext != '.flac'):
+        rate = 48000
     filt = ';'.join(
         f"[{i}:a:0]aformat=sample_rates={rate}:channel_layouts=stereo[a{i}]"
         for i in range(n)
@@ -265,7 +273,7 @@ async def _run_joined_audio(loop, input_files, output_path):
     for f in input_files:
         args += ['-i', f]
     args += ['-filter_complex', filt, '-map', '[out]', '-map_chapters', '-1',
-             *_audio_encoder_args(Path(output_path).suffix, '320'), '-y', output_path]
+             *_audio_encoder_args(ext, bitrate or '320'), '-y', output_path]
 
     def _run():
         return run_ffmpeg(args, timeout=_scaled_timeout(
@@ -278,7 +286,7 @@ async def _run_joined_audio(loop, input_files, output_path):
     return True
 
 
-async def _run_hardcut_audio(loop, input_files, output_path):
+async def _run_hardcut_audio(loop, input_files, output_path, bitrate=''):
     """Original fast path: concat demuxer + stream copy (no re-encode)."""
     manifest_path = output_path + ".concat_manifest.txt"
     try:
@@ -288,10 +296,12 @@ async def _run_hardcut_audio(loop, input_files, output_path):
         # some as AAC, some as MP3). Copying those into one stream leaves
         # everything after the first change unplayable, so decode and join.
         def _signatures():
-            return {_audio_signature(f) for f in input_files}
+            return [_audio_signature(f) for f in input_files]
 
-        if len(await loop.run_in_executor(None, _signatures)) > 1:
-            return await _run_joined_audio(loop, input_files, output_path)
+        signatures = await loop.run_in_executor(None, _signatures)
+        if len(set(signatures)) > 1:
+            return await _run_joined_audio(
+                loop, input_files, output_path, bitrate, signatures)
 
         # FLAC can't be stream-copied through the concat demuxer: every file
         # carries its own STREAMINFO header (total samples, MD5), the copy
@@ -397,7 +407,7 @@ async def _merge_audio(input_files, output_path, tracks_meta,
 
     if progress_callback:
         await progress_callback(10, "Concatenating audio...")
-    if await _run_hardcut_audio(loop, input_files, output_path):
+    if await _run_hardcut_audio(loop, input_files, output_path, bitrate):
         return 0.0
     return None
 
@@ -731,7 +741,8 @@ _COVER_COPY_AUDIO = {
 }
 
 
-def _cover_audio_codec(audio_path: str, container: str, bitrate: str = '') -> List[str]:
+def _cover_audio_codec(audio_path: str, container: str, bitrate: str = '',
+                       may_copy: bool = True) -> List[str]:
     """Audio args for Cover+Audio: copy the source when possible.
 
     A copy loses nothing. The stream is only encoded when the container can't
@@ -740,7 +751,7 @@ def _cover_audio_codec(audio_path: str, container: str, bitrate: str = '') -> Li
     info = get_media_info(audio_path)
     digits = ''.join(c for c in str(bitrate or '') if c.isdigit())
     limit = int(digits) if digits else 0
-    if info.get('acodec') in _COVER_COPY_AUDIO.get(container, set()):
+    if may_copy and info.get('acodec') in _COVER_COPY_AUDIO.get(container, set()):
         rate = info.get('abr') or 0
         if not limit or rate <= limit * 1.1:
             return ['-c:a', 'copy']
@@ -802,6 +813,7 @@ async def create_cover_audio_video(
     # the chapter markers land on the shortened timeline.
     temp_audio_created = False
     audio_overlap = 0.0
+    may_copy_audio = True
     if len(audio_files) == 1:
         audio_for_merge = audio_files[0]
     else:
@@ -813,6 +825,9 @@ async def create_cover_audio_video(
 
         ext = Path(audio_files[0]).suffix
         if crossfade or not await loop.run_in_executor(None, _uniform):
+            # Copying the joined file as it is would turn lossy songs into a
+            # FLAC several times their size.
+            may_copy_audio = ext == '.flac'
             ext = '.flac'
         audio_for_merge = output_path + f".temp_audio{ext}"
         temp_audio_created = True
@@ -881,11 +896,13 @@ async def create_cover_audio_video(
                 # At 1 fps the default keyframe gap is over four minutes, and
                 # players can only jump to a keyframe when seeking.
                 '-g', str(max(1, round(settings.COVER_VIDEO_FPS * 10))),
-                *_cover_audio_codec(audio_for_merge, out_ext, bitrate),
+                *_cover_audio_codec(audio_for_merge, out_ext, bitrate, may_copy_audio),
                 '-map', '0:v:0', '-map', '1:a:0',
                 '-map_chapters', '-1',
-                '-shortest',
             ]
+            if not audio_dur:
+                # With a known length it would cut the last frames instead.
+                args += ['-shortest']
             if out_ext == 'mkv':
                 args += _matroska_attachment_args(processed_cover)
             args += _metadata_args(album_meta)

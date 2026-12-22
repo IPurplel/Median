@@ -6,7 +6,7 @@ services:
       dockerfile: Dockerfile
       args:
         GIT_COMMIT: ${GIT_COMMIT:-unknown}
-    container_name: median
+    container_name: ${MEDIAN_NAME:-median}
     restart: unless-stopped
     env_file: .env
     environment:
@@ -34,7 +34,7 @@ services:
 
   nginx:
     image: nginx:alpine
-    container_name: median_nginx
+    container_name: ${MEDIAN_NAME:-median}_nginx
     restart: unless-stopped
     ports:
       - "${PORT:-8080}:80"

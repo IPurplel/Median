@@ -15,7 +15,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from pathlib import Path
-from typing import List, Optional, Tuple
+from typing import Callable, List, Optional, Tuple
 
 from backend.config import settings
 from backend.logger import app_logger
@@ -33,14 +33,14 @@ _LAST_LINE_SECONDS = 6.0
 
 
 class LookupPaused(Exception):
-    """LRCLIB asked us to stop for now."""
+    """LRCLIB asked us to stop for now, or can't be reached."""
 
 
 def _get(path: str, params: dict):
     url = f"{_BASE}{path}?{urllib.parse.urlencode({k: v for k, v in params.items() if v})}"
     req = urllib.request.Request(url, headers={'User-Agent': _USER_AGENT})
     try:
-        with urllib.request.urlopen(req, timeout=10) as resp:
+        with urllib.request.urlopen(req, timeout=6) as resp:
             return json.loads(resp.read().decode('utf-8'))
     except urllib.error.HTTPError as e:
         if e.code == 429:
@@ -48,6 +48,9 @@ def _get(path: str, params: dict):
         if e.code == 404:
             return None
         raise
+    except OSError as e:
+        # Waiting again for every song would hold up the whole album.
+        raise LookupPaused(f'unreachable ({e})')
 
 
 def _same_length(record: dict, duration: float) -> bool:
@@ -173,7 +176,8 @@ def _subtitles_off(path: Path):
                 f.write(bytes([value & ~1]))
 
 
-def add_to_video(path: str, srt: str, plain: str) -> bool:
+def add_to_video(path: str, srt: str, plain: str,
+                 cancelled: Callable[[], bool] = lambda: False) -> bool:
     """Put lyrics into a finished video without re-encoding it. Blocking.
 
     The original is only replaced once the new file is complete.
@@ -194,7 +198,9 @@ def add_to_video(path: str, srt: str, plain: str) -> bool:
         if srt:
             subs.write_text(srt, encoding='utf-8')
             cmd += ['-i', str(subs)]
-        cmd += ['-map', '0', '-c', 'copy']
+        # ffmpeg writes the chapters anew, so an MP4's old chapter track (data)
+        # is left behind.
+        cmd += ['-map', '0', '-map', '-0:d?', '-c', 'copy']
         if srt:
             # Off until the viewer turns it on.
             cmd += ['-map', '1:s:0', '-c:s', _SUBTITLE_CODEC[ext],
@@ -212,6 +218,8 @@ def add_to_video(path: str, srt: str, plain: str) -> bool:
             return False
         if srt and ext == '.mp4':
             _subtitles_off(work)
+        if cancelled():
+            return False   # its files are being removed
         os.replace(work, target)
     finally:
         work.unlink(missing_ok=True)
@@ -234,7 +242,8 @@ def _songs_of(metadata: dict) -> List[dict]:
     ][:MAX_LYRICS_TRACKS]
 
 
-def add_lyrics_to_download(path: str, metadata: dict, known: Optional[list] = None) -> int:
+def add_lyrics_to_download(path: str, metadata: dict, known: Optional[list] = None,
+                           cancelled: Callable[[], bool] = lambda: False) -> int:
     """Look up and embed lyrics for a finished video or a folder of them.
 
     `known` is the text already read from Bandcamp ([{'title', 'lyrics'}]). It
@@ -248,14 +257,16 @@ def add_lyrics_to_download(path: str, metadata: dict, known: Optional[list] = No
 
     lookup_on = settings.LYRICS_LOOKUP
     for song in songs:
+        if cancelled():
+            return 0
         found = {'plain': '', 'synced': ''}
         if lookup_on:
             try:
                 found = lookup(song['artist'], song['title'], song['album'],
                                float(song['duration'] or 0))
                 time.sleep(_PAUSE)
-            except LookupPaused:
-                app_logger.warning("LRCLIB asked for a pause; the rest get no timed lyrics")
+            except LookupPaused as e:
+                app_logger.warning(f"No timed lyrics for the rest: LRCLIB {e}")
                 lookup_on = False
             except Exception as e:
                 app_logger.debug(f"Lyrics lookup failed for {song['title']}: {e}")
@@ -270,13 +281,13 @@ def add_lyrics_to_download(path: str, metadata: dict, known: Optional[list] = No
             song = by_number.get(int(number)) if number.isdigit() else None
             if song and f.suffix.lower() in _SUBTITLE_CODEC:
                 srt = to_srt([(0, song['duration'], song['synced'])])
-                done += add_to_video(str(f), srt, song['plain'])
+                done += add_to_video(str(f), srt, song['plain'], cancelled)
         return done
 
     if not metadata.get('is_playlist'):
         song = songs[0]
         return int(add_to_video(path, to_srt([(0, song['duration'], song['synced'])]),
-                                song['plain']))
+                                song['plain'], cancelled))
 
     # A merged album: each song's lines move to where the song starts.
     from backend.utils.ffmpeg_handler import get_media_chapters
@@ -287,4 +298,4 @@ def add_lyrics_to_download(path: str, metadata: dict, known: Optional[list] = No
         if song and song['synced']:
             placed.append((chapter['start'], song['duration'], song['synced']))
     plain = '\n\n'.join(f"{s['title']}\n\n{s['plain']}" for s in songs if s['plain'])
-    return int(add_to_video(path, to_srt(placed), plain))
+    return int(add_to_video(path, to_srt(placed), plain, cancelled))
