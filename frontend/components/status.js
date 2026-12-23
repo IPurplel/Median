@@ -72,6 +72,7 @@ function showUpdate(u) {
   const fresh = u.behind > 0;
   const waiting = fresh || !!u.yt_dlp_update;
   $('#update-row').classList.toggle('hidden', !u.installed);
+  if (!u.installed) return;
   $('#update-row').classList.toggle('is-new', waiting && !working);
 
   let text = 'Median is up to date';
