@@ -29,7 +29,7 @@ report() {   # report STATE [STEP] [ERROR]
     echo "latest=$(git rev-parse --short '@{upstream}' 2>/dev/null)"
     echo "behind=$count"
     echo "checked_at=$checked_at"
-    git log --format='change=%s' -n 20 "HEAD..@{upstream}" 2>/dev/null
+    git log --no-merges --format='change=%s' -n 20 "HEAD..@{upstream}" 2>/dev/null
   } > "$STATUS/.new"
   chmod 644 "$STATUS/.new"
   mv -f "$STATUS/.new" "$STATUS/status"
