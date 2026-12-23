@@ -72,6 +72,7 @@ function showUpdate(u) {
   const fresh = u.behind > 0;
   const waiting = fresh || !!u.yt_dlp_update;
   $('#update-row').classList.toggle('hidden', !u.installed);
+  if (!u.installed) return;
   $('#update-row').classList.toggle('is-new', waiting && !working);
 
   let text = 'Median is up to date';
@@ -80,7 +81,7 @@ function showUpdate(u) {
   else if (u.yt_dlp_update) text = `A new yt-dlp is out (${u.yt_dlp_update})`;
   $('#update-text').textContent = !working && u.error ? `${text}. ${u.error}` : text;
 
-  $('#update-changes').classList.toggle('hidden', !fresh || working);
+  $('#update-changes').classList.toggle('hidden', !fresh || !u.changes.length || working);
   $('#update-changes ul').innerHTML = u.changes.map((c) => `<li>${escHtml(c)}</li>`).join('');
   $('#update-go').classList.toggle('hidden', !waiting || working);
   $('#update-check').classList.toggle('hidden', waiting || working);

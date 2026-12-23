@@ -1721,7 +1721,8 @@ body {
   flex-shrink: 0;
 }
 
-.step-content strong { display: block; margin-bottom: 4px; color: var(--text); }
+/* The step's name, not a word in bold inside it. */
+.step-content > strong { display: block; margin-bottom: 4px; color: var(--text); }
 .step-content p { font-size: 13px; color: var(--text-2); }
 .step-content code {
   font-family: var(--font-mono);
@@ -1836,23 +1837,6 @@ body {
 .version-go:disabled { opacity: 0.45; cursor: default; }
 .dl-btn.attention { border-color: var(--yellow); color: var(--yellow); }
 
-@media (max-width: 680px) {
-  .header-inner { padding: 0 16px; gap: 12px; }
-  .platform-name { display: none; }
-  /* The buttons don't fit beside the sites on a phone. */
-  .header-inner { height: auto; padding: 10px 16px; flex-wrap: wrap; justify-content: space-between; }
-  .platform-status { order: 3; flex-basis: 100%; }
-  .output-facts { grid-template-columns: 1fr 1fr; }
-  .container { gap: 14px; }
-  .app-main { padding: 20px 16px 60px; }
-  .meta-card { flex-direction: column; }
-  .meta-open, .meta-thumb, .thumb-placeholder { width: 100%; }
-  .meta-thumb { height: auto; aspect-ratio: 1; max-height: 320px; }
-  .link-row { grid-template-columns: 20px 44px minmax(0, 1fr); }
-  .link-actions { grid-column: 3; justify-content: flex-start; flex-wrap: wrap; }
-  .type-tabs { flex-wrap: wrap; }
-}
-
 .build-info {
   margin: 16px 0 0;
   font-size: 12px;
@@ -1872,4 +1856,147 @@ body {
 button:focus-visible, select:focus-visible, .panel-header:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
+}
+
+/* ── TABLETS AND PHONES ──────────────────────────────────────────────────── */
+input[type="range"] { min-width: 0; accent-color: var(--accent); }
+
+/* The site names don't fit beside the buttons, so their logos stand alone. */
+@media (max-width: 960px) {
+  .platform-name { display: none; }
+}
+
+/* A finger needs more room than a mouse. Screens used with a mouse keep the
+   sizes above, whatever their width. */
+@media (pointer: coarse) {
+  .nav-btn, .modal-close, .page-btn { width: 40px; height: 40px; }
+  .fmt-pill, .ratio-pill, .res-pill, .outfmt-pill { min-height: 40px; padding-inline: 14px; }
+  .type-tab, .btn-secondary, .link-download, .bitrate-select, .history-search,
+  .version-pick select, .version-link, .url-input, .edit-form input { min-height: 44px; }
+  .dl-btn, .track-dl-btn, .h-dl-btn, .disco-selectall {
+    min-height: 40px;
+    min-width: 40px;
+    padding-inline: 12px;
+    font-size: 12px;
+  }
+  .track-dl-btn { display: inline-flex; align-items: center; justify-content: center; }
+  .dl-dismiss-btn, .btn-icon { width: 40px; height: 40px; margin-block: -8px; }
+  .btn-icon { margin-block: 0; }
+  .cover-grid { grid-template-columns: minmax(0, 1fr); }
+  .link-btn { min-height: 40px; }
+  .track-item, .disco-item { min-height: 44px; }
+  .track-check, .disco-check, .follow-auto input { width: 20px; height: 20px; }
+  .follow-auto { min-height: 40px; }
+  .panel-header { min-height: 48px; }
+  .toggle-label { min-height: 40px; }
+  .update-info summary { padding-block: 10px; margin-top: 0; }
+  input[type="range"] { height: 40px; }
+  .tracks-list, .disco-list, .track-dl-list { max-height: 320px; }
+  /* iPhones and iPads zoom into any field with smaller letters than this. */
+  input[type="text"], select, .bitrate-select { font-size: 16px; }
+}
+
+@media (max-width: 680px) {
+  /* Two rows of header would cover too much of a phone while scrolling. */
+  .app-header { position: static; }
+  .header-inner { height: auto; padding: 10px 12px; gap: 10px; flex-wrap: wrap; justify-content: space-between; }
+  .logo-zone { gap: 8px; }
+  .logo-mark { width: 28px; height: 28px; }
+  .logo-text { font-size: 18px; }
+  .header-actions { gap: 4px; }
+  .platform-status { order: 3; flex-basis: 100%; }
+  .platform-pill { flex: 1; justify-content: center; }
+
+  .app-main { padding: 12px 12px 48px; }
+  .container { gap: 12px; }
+  .url-card, .meta-card, .download-options { padding: 14px; }
+  .url-input-row { flex-direction: column; }
+  .url-input { flex: none; width: 100%; }
+  .btn-validate { min-height: 48px; justify-content: center; }
+  .btn-download { min-height: 52px; }
+
+  /* The names sit beside a small cover, and the rest takes the full width. */
+  .meta-card { display: flow-root; }
+  .meta-thumb-zone { float: left; margin: 0 14px 10px 0; }
+  .meta-open, .meta-thumb, .thumb-placeholder { width: 112px; }
+  .meta-thumb, .thumb-placeholder { height: 112px; }
+  .meta-info { display: block; }
+  .meta-info > * + * { margin-top: 4px; }
+  .meta-title { font-size: 18px; overflow-wrap: anywhere; }
+  .meta-actions, .edit-form, .output-facts, .tracks-head, .tracks-list { clear: both; }
+  .meta-actions .link-btn { white-space: nowrap; }
+  .edit-grid { grid-template-columns: minmax(0, 1fr); }
+  .edit-form { margin-top: 0; }
+  .output-facts { grid-template-columns: 1fr 1fr; }
+  /* The picture of a video is what is being chosen, so it stays large. */
+  .meta-thumb-zone.has-frame { float: none; margin: 0 0 12px; }
+  .has-frame .meta-open { width: 100%; }
+
+  .type-tabs { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); padding-bottom: 14px; }
+  .type-tab { flex-direction: column; gap: 4px; padding: 8px 4px; font-size: 12px; text-align: center; }
+  .format-group, .format-row, .cover-field { width: 100%; }
+  .format-pills, .outfmt-pills, .ratio-pills, .res-pills { display: flex; flex-wrap: wrap; gap: 6px; }
+  .format-pills > *, .outfmt-pills > *, .ratio-pills > *, .res-pills > * { flex: 1 0 auto; padding-inline: 8px; text-align: center; }
+  .bitrate-select { width: 100%; }
+  .cover-grid { grid-template-columns: minmax(0, 1fr); padding: 0; }
+  .ratio-pills { gap: 4px; }
+  .ratio-pills > * { padding-inline: 4px; }
+  .cover-background { padding: 16px 0; }
+  .cover-preview-row { padding-inline: 0; }
+  .blur-control { width: 100%; }
+  .blur-control input { flex: 1; min-width: 0; }
+
+  .link-row { grid-template-columns: 44px minmax(0, 1fr); align-items: start; }
+  .link-num { display: none; }
+  .link-actions { grid-column: 1 / -1; }
+  .link-actions .bitrate-select { flex: 1; width: auto; min-width: 0; }
+  .before-note, .update-row.is-new { flex-wrap: wrap; }
+  .before-note .dl-btn, .update-row .update-go { flex: 1 0 auto; }
+  .dl-title { white-space: normal; overflow-wrap: anywhere; }
+  .dl-actions .dl-btn { flex: 1 0 auto; }
+  .backup-item { flex-wrap: wrap; }
+  .backup-name { flex-basis: 100%; overflow-wrap: anywhere; }
+
+  /* Each download of the history becomes a small card; the column names stay
+     as buttons to sort by. */
+  .history-table, .history-table tbody { display: block; }
+  .history-table thead tr { display: flex; overflow-x: auto; border-bottom: 1px solid var(--border); }
+  .history-table th { padding: 12px 10px; border: none; }
+  .history-table th:first-child { padding-left: 0; }
+  .history-table tbody tr { display: flex; flex-wrap: wrap; gap: 2px 14px; padding: 12px 0; border-bottom: 1px solid var(--border); }
+  .history-table tbody tr:last-child { border-bottom: none; }
+  .history-table td { max-width: 100%; padding: 0; border: none; font-size: 12px; }
+  .history-table td:first-child { flex: 0 0 100%; font-size: 14px; color: var(--text); }
+  .history-table tr:hover td { background: none; }
+  .h-title-text { flex: 1; white-space: normal; overflow-wrap: anywhere; }
+  .history-pagination { flex-wrap: wrap; }
+
+  .stats-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+  .stat-card { padding: 12px 10px; }
+  .stat-value { font-size: 18px; }
+  .stat-label { font-size: 10px; letter-spacing: 0; }
+
+  .modal-overlay { padding: 10px; }
+  .modal { max-height: 100%; }
+  .modal-header { position: sticky; top: 0; z-index: 1; padding: 12px 14px; background: var(--bg-2); }
+  .modal-body { padding: 8px 14px 20px; }
+  .help-step { gap: 12px; }
+
+  .toast-container { left: 12px; right: 12px; bottom: 12px; }
+  .toast { min-width: 0; max-width: none; }
+  .has-player .toast-container { top: 12px; }
+}
+
+/* A phone held sideways is wide but very low. */
+@media (max-height: 480px) and (pointer: coarse) {
+  .app-header { position: static; }
+  .app-main { padding-top: 16px; }
+  .modal-overlay { padding: 8px; }
+  .modal { max-height: 100%; }
+  .player:not(.has-picture) .player-inner { display: flex; align-items: center; gap: 12px; padding-block: 6px; }
+  .player:not(.has-picture) .player-head { flex: 1; min-width: 0; margin: 0; }
+  .player:not(.has-picture) video { flex: 1; width: auto; min-width: 0; }
+  .player.has-picture video { height: 52vh; }
+  .has-player .app-main { padding-bottom: 90px; }
+  .has-player .toast-container { top: 12px; }
 }
