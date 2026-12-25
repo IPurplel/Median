@@ -3,7 +3,8 @@ from backend.config import settings
 
 
 def get_db():
-    db = sqlite3.connect(settings.DATABASE_PATH, check_same_thread=False)
+    # Waits its turn: a busy disk can hold a write up for more than the usual 5 s.
+    db = sqlite3.connect(settings.DATABASE_PATH, check_same_thread=False, timeout=30)
     db.row_factory = sqlite3.Row
     db.execute("PRAGMA journal_mode=WAL")
     db.execute("PRAGMA page_size=4096")

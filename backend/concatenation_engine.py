@@ -683,6 +683,7 @@ def _metadata_args(album_meta: Optional[Dict]) -> List[str]:
         ('title', 'title'),
         ('artist', 'artist'),
         ('album', 'album'),
+        ('album_artist', 'album_artist'),
         ('year', 'date'),
         ('genre', 'genre'),
     )

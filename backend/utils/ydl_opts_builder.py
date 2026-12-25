@@ -326,7 +326,7 @@ def get_ydl_opts(
                 opts['writesubtitles'] = True
                 opts['subtitleslangs'] = languages
                 in_video.append({'key': 'FFmpegEmbedSubtitle'})
-            in_video.append({'key': 'FFmpegMetadata', 'add_metadata': False,
+            in_video.append({'key': 'FFmpegMetadata', 'add_metadata': True,
                              'add_chapters': True})
         opts['postprocessors'] = in_video
 

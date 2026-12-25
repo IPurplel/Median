@@ -1,3 +1,4 @@
+import sqlite3
 import asyncio
 import threading
 import uuid
@@ -225,6 +226,8 @@ def _record_progress(download_id: str, progress: float, speed: str, eta: str):
             "WHERE id = ? AND status = 'downloading'",
             (progress, speed, eta, download_id))
         db.commit()
+    except sqlite3.OperationalError as e:
+        app_logger.warning(f"Progress not saved: {e}")   # no reason to lose a download
     finally:
         db.close()
 
@@ -673,7 +676,7 @@ async def _run_download(download_id: str, download_params: dict):
                 await asyncio.get_running_loop().run_in_executor(
                     None, apply_edits_to_files, result, metadata, edits, download_type)
             info, notes = await asyncio.get_running_loop().run_in_executor(
-                None, verify_delivery, result, download_type, fmt, cover_settings
+                None, verify_delivery, result, download_type, fmt, cover_settings, bitrate
             )
             wanted = metadata.get('duration') or 0
             got = info.get('duration') or 0

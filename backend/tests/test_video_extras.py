@@ -96,6 +96,14 @@ def test_a_video_keeps_its_chapters_and_written_subtitles(site, tmp_path, fmt):
     assert abs(length - 20) < 0.5
 
 
+def test_a_video_says_what_it_is(site, tmp_path):
+    _run(_video(site), tmp_path, 'video', 'mkv')
+    tags = json.loads(subprocess.run(
+        ['ffprobe', '-v', 'error', '-show_entries', 'format_tags', '-of', 'json',
+         str(tmp_path / 'out.mkv')], capture_output=True, text=True).stdout)['format']['tags']
+    assert tags['title'] == 'Clip'
+
+
 def test_a_refused_subtitle_does_not_cost_the_video(site, tmp_path):
     info = _video(site)
     info['subtitles']['ar'][0]['url'] = f'{site}/gone.vtt'

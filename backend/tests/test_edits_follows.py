@@ -71,6 +71,19 @@ def test_album_files_get_the_new_names_and_tags(tmp_path):
     assert _tag(tmp_path / '002 - Two.mp3', 'artist') == 'Band'
 
 
+@pytest.mark.parametrize('ext', ['mp3', 'm4a', 'flac', 'opus'])
+def test_the_album_artist_is_corrected_too(tmp_path, ext):
+    f = tmp_path / f'001 - One.{ext}'
+    _media(f, '-metadata', 'album_artist=Bnad', *(['-c:a', 'libopus'] if ext == 'opus' else []))
+    edits = {'artist': 'Band'}
+    apply_edits_to_files({'file_path': str(tmp_path)}, apply_edits(_album(), edits), edits, 'audio')
+    from mutagen import File
+    tags = File(f).tags
+    found = {'mp3': 'TPE2', 'm4a': 'aART'}.get(ext, 'albumartist')
+    assert str(tags[found] if ext == 'mp3' else tags[found][0]) == 'Band'
+    assert 'Bnad' not in str(tags)
+
+
 @pytest.mark.parametrize('ext', ['mkv', 'webm'])
 def test_mkv_and_webm_videos_get_the_new_tags(tmp_path, ext):
     f = tmp_path / f'v.{ext}'

@@ -54,6 +54,7 @@ def apply_edits_to_files(result: dict, metadata: dict, edits: dict | None,
     common = {
         'artist': metadata.get('artist') or '', 'album': metadata.get('album') or '',
         'year': str(metadata.get('year') or ''),
+        'album_artist': (metadata.get('artist') or '') if metadata.get('album') else '',
     }
 
     def tag(file: Path, title: str):
