@@ -2,6 +2,7 @@ import os
 from typing import Optional, Callable, Union
 from backend.config import settings
 from backend.logger import app_logger
+from backend.utils.cut import cut_out
 from backend.utils.ffmpeg_handler import aac_tuning
 from backend.utils.site_reads import share_reads
 from backend.utils.validators import ORIGINAL_BITRATE
@@ -38,6 +39,7 @@ def new_ydl(opts: dict):
         _make_subtitles_optional(ydl)
     if skip:
         _add_segment_lookup(ydl, skip)
+        _cut_exactly(ydl)
     return ydl
 
 
@@ -97,6 +99,21 @@ def _add_segment_lookup(ydl, categories):
                 return []
 
     ydl.add_post_processor(Lookup(ydl, categories=categories), when='after_filter')
+
+
+def _cut_exactly(ydl):
+    """yt-dlp decides what goes, Median's own cut takes it out (see cut.py)."""
+    from yt_dlp.postprocessor.modify_chapters import ModifyChaptersPP
+    from yt_dlp.utils import prepend_extension
+
+    def remove(filename, ranges, *_):
+        target = prepend_extension(filename, 'temp')
+        cut_out(filename, target, [(r['start_time'], r['end_time']) for r in ranges])
+        return target
+
+    for step in ydl._pps['post_process']:
+        if isinstance(step, ModifyChaptersPP):
+            step.remove_chapters = remove
 
 
 def _subtitle_languages() -> list:
