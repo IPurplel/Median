@@ -1,11 +1,9 @@
-import os
 from typing import Literal
 from pydantic_settings import BaseSettings
 from pathlib import Path
 
 
 class Settings(BaseSettings):
-    PORT: int = 5000
     UPLOAD_FOLDER: str = "/app/downloads"
     BACKUP_FOLDER: str = "/app/backups"
     LOG_FOLDER: str = "/app/logs"
@@ -69,15 +67,10 @@ class Settings(BaseSettings):
     # and two times this value. Long enough that a multi-album batch finishes
     # before its first album expires.
     CLEANUP_INTERVAL: int = 90
-    # Unused: yt-dlp is updated by rebuilding the image, never inside a running
-    # container (CORE-002). Kept so existing .env files still load.
-    AUTO_UPDATE_INTERVAL: int = 48
     # MB. 0 = let yt-dlp use each site's own chunk size (fastest).
     DOWNLOAD_CHUNK_SIZE: int = 0
     LOG_BACKUP_COUNT: int = 7
     LOG_FORMAT: Literal["text", "json"] = "text"
-    COVER_DEFAULT_RATIO: str = "1:1"
-    COVER_DEFAULT_RESOLUTION: str = "original"
     COVER_CACHE_MAX_MB: int = 500
 
     BLURRY_PADDING_BLUR_RADIUS: int = 40
@@ -141,8 +134,6 @@ class Settings(BaseSettings):
     CROSSFADE_CURVE: str = "qsin"            # constant-power crossfade curve
     CROSSFADE_VIDEO_TRANSITION: str = "fade"  # xfade transition (smooth dissolve)
     CROSSFADE_VIDEO_FPS: int = 30            # common fps for xfade inputs
-    CROSSFADE_FALLBACK_WIDTH: int = 1920     # canvas when clip resolutions differ
-    CROSSFADE_FALLBACK_HEIGHT: int = 1080
     CROSSFADE_NORMALIZE_SAMPLE_RATE: int = 44100
     CROSSFADE_MAX_TRACKS: int = 50           # above this, fall back to hard-cut concat
 
@@ -175,6 +166,7 @@ class Settings(BaseSettings):
     class Config:
         env_file = ".env"
         case_sensitive = True
+        extra = "ignore"   # .env also holds Docker's own settings, like PORT
 
 
 settings = Settings()

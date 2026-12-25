@@ -2,7 +2,6 @@ import os
 from pathlib import Path
 from typing import Optional
 from backend.utils.validators import sanitize_filename
-from backend.config import settings
 
 _KB = 1024
 _MB = _KB * _KB
@@ -29,32 +28,11 @@ def get_playlist_folder(artist: str, album: str) -> str:
     return f"{artist} - {album}"
 
 
-def ensure_unique_path(base_path: Path) -> Path:
-    if not base_path.exists():
-        return base_path
-
-    stem = base_path.stem
-    suffix = base_path.suffix
-    parent = base_path.parent
-    counter = 1
-
-    while counter <= _MAX_UNIQUE_ATTEMPTS:
-        new_path = parent / f"{stem} ({counter}){suffix}"
-        if not new_path.exists():
-            return new_path
-        counter += 1
-
-    raise RuntimeError(
-        f"Could not find a unique path for {base_path.name!r} "
-        f"after {_MAX_UNIQUE_ATTEMPTS} attempts"
-    )
-
-
 def reserve_unique_file(base_path: Path) -> Path:
     """Atomically claim a free file name by creating it empty.
 
-    `ensure_unique_path` only checks what exists right now; two downloads of
-    the same song both got "Artist - Title.mp3", and the second one's move
+    Only checking what exists right now, two downloads of the same song both
+    got "Artist - Title.mp3", and the second one's move
     overwrote the first while both records pointed at one file (BE-028).
     O_CREAT|O_EXCL lets exactly one caller win each name. The caller then
     writes over the placeholder (shutil.move / ffmpeg -y both replace it).

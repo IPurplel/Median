@@ -1,11 +1,11 @@
+import sqlite3
 import asyncio
 import threading
 import uuid
 import json
 import shutil
-from datetime import datetime
 from pathlib import Path
-from typing import Dict, Optional, Any
+from typing import Dict, Optional
 from backend.db_models import get_db, row_to_dict
 from backend.utils.free_album import use_free_album
 from backend.utils.site_reads import forget_reads
@@ -226,6 +226,8 @@ def _record_progress(download_id: str, progress: float, speed: str, eta: str):
             "WHERE id = ? AND status = 'downloading'",
             (progress, speed, eta, download_id))
         db.commit()
+    except sqlite3.OperationalError as e:
+        app_logger.warning(f"Progress not saved: {e}")   # no reason to lose a download
     finally:
         db.close()
 
@@ -542,8 +544,8 @@ async def _run_download(download_id: str, download_params: dict):
     async def progress_callback(pct: float, message: str = '', warning: str = None,
                                 speed: str = None, eta: str = None):
         state = download_states[download_id]
-        if warning:
-            state.setdefault('warnings', []).append(warning)
+        if warning and warning not in state.setdefault('warnings', []):
+            state['warnings'].append(warning)
         if pct is None or state['status'] != 'downloading':
             return
         state['progress'] = pct
@@ -674,7 +676,7 @@ async def _run_download(download_id: str, download_params: dict):
                 await asyncio.get_running_loop().run_in_executor(
                     None, apply_edits_to_files, result, metadata, edits, download_type)
             info, notes = await asyncio.get_running_loop().run_in_executor(
-                None, verify_delivery, result, download_type, fmt, cover_settings
+                None, verify_delivery, result, download_type, fmt, cover_settings, bitrate
             )
             wanted = metadata.get('duration') or 0
             got = info.get('duration') or 0

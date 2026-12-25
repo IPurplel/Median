@@ -10,10 +10,18 @@ import asyncio
 import os
 import time
 
+import pytest
+
 from backend import downloader
+from backend.db_models import init_db
 from backend.downloader import (
     _register_temp, cleanup_partials, discard_temp_entries,
 )
+
+
+@pytest.fixture(autouse=True)
+def database():
+    init_db()
 
 
 def _touch(path, mtime=None):

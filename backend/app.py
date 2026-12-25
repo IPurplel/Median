@@ -1,4 +1,5 @@
 import asyncio
+import hashlib
 import json
 import os
 import re
@@ -12,7 +13,7 @@ from typing import Dict, Optional, List, Literal
 from urllib.parse import urlparse
 
 import aiohttp
-from fastapi import FastAPI, HTTPException, BackgroundTasks, Query, Security, Depends, UploadFile, File, Request
+from fastapi import FastAPI, HTTPException, Query, Security, Depends, UploadFile, File, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, StreamingResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
@@ -27,7 +28,9 @@ from backend.metadata_handler import extract_metadata
 from backend.queue_manager import (
     enqueue_download, cancel_download, get_download_status, get_queue, _cleanup_tasks
 )
-from backend.backup_manager import create_backup, get_backup_list, delete_backup
+from backend.backup_manager import (
+    BackupError, add_backup, create_backup, delete_backup, get_backup_list, restore_backup
+)
 from backend.scheduler import start_scheduler
 from backend.utils.edits import apply_edits
 from backend.utils.validators import validate_url, is_valid_uuid, validate_bitrate
@@ -163,6 +166,9 @@ async def lifespan(app: FastAPI):
     from backend.config import ensure_directories
     ensure_directories()
     interrupted = init_db()
+    # Every request opens and closes its own connection. While this one stays,
+    # none of them is the last, whose closing locks the database to tidy it.
+    held_open = get_db()
     start_scheduler()
     from backend.queue_manager import resume_downloads, stop_downloads
     resume_downloads(interrupted)
@@ -198,6 +204,7 @@ async def lifespan(app: FastAPI):
         scheduler.shutdown(wait=False)
     if _http_session and not _http_session.closed:
         await _http_session.close()
+    held_open.close()
     app_logger.info("Median shut down cleanly")
 
 
@@ -1336,7 +1343,7 @@ def _album_zip_entries(row) -> list:
         return [(path, f"{folder}/{_title_only(path.stem)}{path.suffix}")]
 
     return [
-        (f, f"{folder}/{_title_only(f.stem)}{f.suffix}")
+        (f, f"{folder}/{_zip_name(f.stem)}{f.suffix}")
         for f in sorted(path.iterdir())
         if f.is_file() and not f.name.startswith('.')
     ]
@@ -1680,6 +1687,13 @@ def _title_only(raw: str) -> str:
     return s if s else raw.replace('_', ' ').strip()
 
 
+def _zip_name(stem: str) -> str:
+    """A song's name inside a ZIP. Its number stays, or an album would unpack in
+    alphabetical order."""
+    number = re.match(r'(\d{2,4}) - ', stem)
+    return f"{number[1]} - {_title_only(stem)}" if number else _title_only(stem)
+
+
 def _chapter_ts(seconds: float) -> str:
     total = int(seconds)
     h, m, s = total // 3600, (total % 3600) // 60, total % 60
@@ -1922,8 +1936,62 @@ async def download_description_md(download_id: str):
     )
 
 
+def _attachment(name: str) -> dict:
+    from urllib.parse import quote
+    ascii_name = name.encode('ascii', 'replace').decode().replace('"', "'")
+    return {'Content-Disposition':
+            f"attachment; filename=\"{ascii_name}\"; "
+            f"filename*=UTF-8''{quote(name.encode('utf-8'), safe='')}"}
+
+
+def _send_file(path: Path, request: Request, media_type: str, headers: dict,
+               version: str = '', delete_after: bool = False) -> StreamingResponse:
+    """A file in the pieces that are asked for, so a player can jump around in
+    it and an interrupted download can go on. FileResponse in this Starlette
+    version doesn't do ranges."""
+    stat = path.stat()
+    size = stat.st_size
+    etag = f'"{version or f"{stat.st_mtime_ns:x}-{size:x}"}"'
+    start, end, status = 0, size - 1, 200
+    headers = {**headers, 'Accept-Ranges': 'bytes', 'ETag': etag}
+    asked = re.fullmatch(r'bytes=(\d*)-(\d*)', request.headers.get('range', '').strip())
+    # If-Range: go on only if it is still the same file, else start over.
+    if asked and any(asked.groups()) and request.headers.get('if-range', etag) == etag:
+        first, last = asked.groups()
+        if first:
+            start = int(first)
+            end = min(int(last), size - 1) if last else size - 1
+        else:
+            start = max(0, size - int(last))   # the last N bytes
+        if start > end or start >= size:
+            if delete_after:
+                path.unlink(missing_ok=True)
+            raise HTTPException(416, "Range not satisfiable",
+                                headers={'Content-Range': f'bytes */{size}'})
+        status = 206
+        headers['Content-Range'] = f'bytes {start}-{end}/{size}'
+    headers['Content-Length'] = str(end - start + 1)
+
+    def pieces():
+        left = end - start + 1
+        try:
+            with open(path, 'rb') as f:
+                f.seek(start)
+                while left > 0:
+                    chunk = f.read(min(262144, left))
+                    if not chunk:
+                        break
+                    left -= len(chunk)
+                    yield chunk
+        finally:
+            if delete_after:
+                path.unlink(missing_ok=True)
+
+    return StreamingResponse(pieces(), status_code=status, media_type=media_type, headers=headers)
+
+
 @app.get("/api/download/{download_id}/file")
-async def get_file(download_id: str):
+async def get_file(download_id: str, request: Request):
     import zipfile, tempfile
     from backend.utils.validators import sanitize_filename
 
@@ -1959,10 +2027,8 @@ async def get_file(download_id: str):
     # one), and description.md makes a second file — those still need the zip.
     if file_path.is_file() and not include_description:
         stem = album if is_playlist else title
-        return FileResponse(
-            str(file_path),
-            filename=f"{artist} - {stem}{file_path.suffix}",
-        )
+        return _send_file(file_path, request, _media_type(file_path),
+                          _attachment(f"{artist} - {stem}{file_path.suffix}"))
 
     zip_name = f"{artist} - {album}.zip" if is_playlist else f"{artist} - {title}.zip"
 
@@ -1986,7 +2052,7 @@ async def get_file(download_id: str):
                         if f.is_file() and not f.name.startswith('.')
                     )
                     for f in files:
-                        inner = f"{_title_only(f.stem)}{f.suffix}"
+                        inner = f"{_zip_name(f.stem)}{f.suffix}"
                         zf.write(str(f), inner)
 
                 # Opt-in description.md. The tracklist section only exists for
@@ -1996,7 +2062,8 @@ async def get_file(download_id: str):
                     chapters = []
                     if row['is_concatenated'] and file_path.is_file():
                         chapters = _read_file_chapters(file_path)
-                    zf.writestr('description.md', _safe_description_md(row, chapters))
+                    zf.writestr(zipfile.ZipInfo('description.md', time.localtime(
+                        file_path.stat().st_mtime)[:6]), _safe_description_md(row, chapters))
         except FileNotFoundError:
             raise
 
@@ -2010,39 +2077,15 @@ async def get_file(download_id: str):
             pass
         raise HTTPException(410, "File has been cleaned up — please download again.")
 
-    zip_size = os.path.getsize(tmp.name)
+    # The archive is made anew for every request, but from the same files it
+    # comes out the same, so a download can go on in the next one.
+    def fingerprint():
+        with zipfile.ZipFile(tmp.name) as zf:
+            parts = [(i.filename, i.file_size, i.CRC, i.date_time) for i in zf.infolist()]
+        return hashlib.sha256(repr(parts).encode()).hexdigest()[:32]
 
-    async def stream_zip():
-        try:
-            with open(tmp.name, 'rb') as f:
-                while True:
-                    chunk = f.read(65536)
-                    if not chunk:
-                        break
-                    yield chunk
-        finally:
-            try:
-                os.unlink(tmp.name)
-            except Exception:
-                pass
-
-    from urllib.parse import quote as _url_quote
-    zip_name_ascii    = zip_name.encode('ascii', 'replace').decode()
-    zip_name_encoded  = _url_quote(zip_name.encode('utf-8'), safe='')
-    content_disposition = (
-        f"attachment; "
-        f"filename=\"{zip_name_ascii}\"; "
-        f"filename*=UTF-8''{zip_name_encoded}"
-    )
-
-    return StreamingResponse(
-        stream_zip(),
-        media_type='application/zip',
-        headers={
-            'Content-Disposition': content_disposition,
-            'Content-Length': str(zip_size),
-        }
-    )
+    return _send_file(Path(tmp.name), request, 'application/zip', _attachment(zip_name),
+                      version=await loop.run_in_executor(None, fingerprint), delete_after=True)
 
 
 @app.get("/api/download/{download_id}/tracks")
@@ -2082,9 +2125,7 @@ async def list_tracks(download_id: str):
 
 
 @app.get("/api/download/{download_id}/track/{filename:path}")
-async def get_single_track(download_id: str, filename: str):
-    from urllib.parse import quote as _url_quote
-
+async def get_single_track(download_id: str, filename: str, request: Request):
     db = get_db()
     try:
         row = db.execute(
@@ -2115,16 +2156,8 @@ async def get_single_track(download_id: str, filename: str):
     if not track_path.is_file():
         raise HTTPException(404, "Track file not found")
 
-    name_ascii = track_path.name.encode('ascii', 'replace').decode()
-    name_encoded = _url_quote(track_path.name.encode('utf-8'), safe='')
-    content_disposition = (
-        f"attachment; filename=\"{name_ascii}\"; filename*=UTF-8''{name_encoded}"
-    )
-
-    return FileResponse(
-        str(track_path),
-        headers={"Content-Disposition": content_disposition},
-    )
+    return _send_file(track_path, request, _media_type(track_path),
+                      _attachment(track_path.name))
 
 
 _PLAYER_TYPES = {
@@ -2134,13 +2167,13 @@ _PLAYER_TYPES = {
 }
 
 
+def _media_type(path: Path) -> str:
+    return _PLAYER_TYPES.get(path.suffix.lower(), 'application/octet-stream')
+
+
 @app.get("/api/download/{download_id}/play")
 async def play(download_id: str, request: Request, track: str = Query("")):
-    """The finished file for the player on the page, in the pieces it asks for.
-
-    Browsers can only jump around in a file that is served by ranges, which
-    FileResponse in this Starlette version doesn't do.
-    """
+    """The finished file for the player on the page, in the pieces it asks for."""
     path = _get_download_row_and_file(download_id, allow_dir=True)[1]
     if track:
         folder = path
@@ -2153,36 +2186,7 @@ async def play(download_id: str, request: Request, track: str = Query("")):
     if not kind:
         raise HTTPException(415, "This kind of file can't be played here")
 
-    size = path.stat().st_size
-    start, end, status = 0, size - 1, 200
-    headers = {'Accept-Ranges': 'bytes', 'Cache-Control': 'private, no-cache'}
-    asked = re.fullmatch(r'bytes=(\d*)-(\d*)', request.headers.get('range', '').strip())
-    if asked and any(asked.groups()):
-        first, last = asked.groups()
-        if first:
-            start = int(first)
-            end = min(int(last), size - 1) if last else size - 1
-        else:
-            start = max(0, size - int(last))   # the last N bytes
-        if start > end or start >= size:
-            raise HTTPException(416, "Range not satisfiable",
-                                headers={'Content-Range': f'bytes */{size}'})
-        status = 206
-        headers['Content-Range'] = f'bytes {start}-{end}/{size}'
-    headers['Content-Length'] = str(end - start + 1)
-
-    def pieces():
-        left = end - start + 1
-        with open(path, 'rb') as f:
-            f.seek(start)
-            while left > 0:
-                chunk = f.read(min(262144, left))
-                if not chunk:
-                    break
-                left -= len(chunk)
-                yield chunk
-
-    return StreamingResponse(pieces(), status_code=status, media_type=kind, headers=headers)
+    return _send_file(path, request, kind, {'Cache-Control': 'private, no-cache'})
 
 
 @app.get("/api/queue")
@@ -2350,6 +2354,23 @@ async def statistics():
 async def backup(req: BackupRequest):
     result = await create_backup(req.date_from, req.date_to)
     return result
+
+
+@app.post("/api/backup/upload", dependencies=[Depends(require_token)])
+async def upload_backup(request: Request):
+    """The backup's zip as the request body."""
+    try:
+        return await add_backup(request.stream())
+    except BackupError as e:
+        raise HTTPException(400, str(e))
+
+
+@app.post("/api/backup/{backup_id}/restore", dependencies=[Depends(require_token)])
+async def restore(backup_id: str):
+    try:
+        return await restore_backup(backup_id)
+    except BackupError as e:
+        raise HTTPException(400, str(e))
 
 
 @app.get("/api/backup")

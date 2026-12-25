@@ -3,12 +3,12 @@ import os
 import threading
 from concurrent.futures import ThreadPoolExecutor
 import uuid
+import functools
 import glob
 import shutil
 from pathlib import Path
 from typing import Optional, Dict, Any, Callable
 from backend.config import settings
-from backend.utils.validators import detect_platform, is_playlist_url
 from backend.utils.file_organizer import (
     get_single_track_filename, get_album_filename,
     reserve_playlist_folder,
@@ -26,7 +26,7 @@ from backend.image_processor import (
 from backend.logger import app_logger
 from backend.utils.site_reads import forget_reads
 from backend.utils.ydl_opts_builder import (
-    get_ydl_opts, FORMAT_EXT_MAP, VIDEO_FORMATS, cover_container, new_ydl,
+    get_ydl_opts, FORMAT_EXT_MAP, cover_container, new_ydl,
     is_bot_check, explain_ydl_error,
 )
 from backend.utils.tag_writer import write_tags
@@ -58,8 +58,20 @@ def _find_output(stem: str, download_type: str, ext: str, bitrate: str) -> Optio
 NOT_A_VIDEO = 'has no video to save'
 
 
+def _low_source_note(info: dict, bitrate: str) -> str:
+    """Said when the site has less than was asked for. An MP3 or AAC from it is
+    then kept as it is: a higher number would only make the file bigger."""
+    wanted, got = str(bitrate or '').replace('kbps', '').strip(), info.get('abr') or 0
+    # AAC spends less on quiet music, so only a clear gap says something there.
+    share = 0.8 if info.get('acodec') == 'mp3' else 0.6
+    if not wanted.isdigit() or not got or got >= int(wanted) * share:
+        return ''
+    return (f"The site only has this at about {round(got)} kbps, "
+            f"so {wanted} kbps would add size but no quality.")
+
+
 def verify_delivery(result: dict, download_type: str, fmt: str,
-                    cover_settings: Optional[dict] = None) -> tuple:
+                    cover_settings: Optional[dict] = None, bitrate: str = '') -> tuple:
     """Check a finished job really is what was asked for. Blocking (ffprobe).
 
     A video job must never finish as an audio file, whichever path it took.
@@ -73,7 +85,9 @@ def verify_delivery(result: dict, download_type: str, fmt: str,
     files = sorted(_album_media_files(path)) if path.is_dir() else [path]
     files = [f for f in files if f.is_file()]
     if download_type == 'audio':
-        return (get_media_info(str(files[0])) if files else {}), []
+        info = get_media_info(str(files[0])) if files else {}
+        note = _low_source_note(info, bitrate)
+        return info, [note] if note else []
 
     want = cover_container(fmt, cover_settings) if download_type == 'cover_audio' else fmt
     good, bad, info = [], [], {}
@@ -108,10 +122,12 @@ def verify_delivery(result: dict, download_type: str, fmt: str,
 
 def _album_meta(metadata: dict, title: str, artist: str, album: str = '') -> dict:
     """Bundle the curated tag fields Median wants embedded in every output."""
+    album = album or metadata.get('album', '') or ''
     return {
         'title': title,
         'artist': artist,
-        'album': album or metadata.get('album', '') or '',
+        'album': album,
+        'album_artist': (metadata.get('artist') or artist) if album else '',
         'year': metadata.get('year', '') or '',
         'genre': metadata.get('genre', '') or '',
     }
@@ -328,10 +344,19 @@ async def _resolve_cover_file(
     return None
 
 
-_WEBM_COVER_NOTE = (
-    "WebM files can't hold embedded album art — the cover is saved separately. "
-    "Choose MKV or MP4 if you want it embedded."
+_WEBM_COVER_NOTE = "WebM files can't hold a cover. Choose MKV or MP4 if you want one in the file."
+_WEBM_ALBUM_COVER_NOTE = (
+    "WebM files can't hold a cover, so it is saved beside them as a picture. "
+    "Choose MKV or MP4 if you want it in the files."
 )
+
+
+async def _tag_video(path: Path, tags: dict):
+    """MKV and WebM can't be tagged in place like the rest."""
+    from backend.utils.tag_writer import retag_container
+    if path.suffix.lower() in ('.mkv', '.webm'):
+        await asyncio.get_running_loop().run_in_executor(
+            None, functools.partial(retag_container, str(path), **tags))
 
 
 async def _warn(progress_callback: Optional[Callable], message: str):
@@ -387,7 +412,6 @@ async def download_single(
     quality: str = '',
     skip_segments: bool = False,
 ) -> Dict[str, Any]:
-    import yt_dlp
 
     download_dir = Path(settings.UPLOAD_FOLDER)
     download_dir.mkdir(parents=True, exist_ok=True)
@@ -603,6 +627,7 @@ async def download_single(
                    track=metadata.get('track_number') or 0,
                    track_total=metadata.get('album_track_count') or 0,
                    clear_track=from_spotify)
+        await _tag_video(Path(final_path), am)
         if spotify_cover:
             Path(spotify_cover).unlink(missing_ok=True)
 
@@ -682,7 +707,6 @@ async def _fetch_with_fallback(
     every hook each poll, which raises DownloadCancelled promptly even when
     the progress hook itself returns early. Cancel is never retried.
     """
-    import yt_dlp
     from yt_dlp.utils import DownloadCancelled
 
     loop = asyncio.get_running_loop()
@@ -1041,7 +1065,6 @@ async def download_playlist(
     on_folder: Optional[Callable] = None,
     local_files: bool = False,
 ) -> Dict[str, Any]:
-    import yt_dlp
 
     download_dir = Path(settings.UPLOAD_FOLDER)
     artist = metadata.get('artist') or 'Unknown Artist'
@@ -1159,6 +1182,12 @@ async def download_playlist(
                 # download rate, so the estimate stops here rather than lying.
                 await progress_callback(75, "Merging tracks...", speed='', eta='')
 
+            if download_type == 'audio':
+                from backend.utils.ffmpeg_handler import get_media_info
+                note = _low_source_note(get_media_info(str(downloaded_files[0])), bitrate)
+                if note:
+                    await _warn(progress_callback, note)
+
             merge_bitrate = bitrate
             merge_ext = ext
             if _keeps_original(download_type, bitrate):
@@ -1251,6 +1280,7 @@ async def download_playlist(
                     # extensions are skipped inside write_tags.
                     write_tags(str(output_path), **am, cover_path=merged_cover,
                                clear_track=metadata.get('platform') == 'spotify')
+                await _tag_video(output_path, am)
             if download_type == 'cover_audio':
                 _embed_mp4_cover(output_path, cover_file, am)
                 if out_ext == '.webm':
@@ -1522,7 +1552,7 @@ async def download_playlist(
                     + ('...' if len(failed) > 3 else ''),
                 )
             if ext == 'webm' and audio_files:
-                await _warn(progress_callback, _WEBM_COVER_NOTE)
+                await _warn(progress_callback, _WEBM_ALBUM_COVER_NOTE)
 
             # AIMP (and most music players) fall back to a sidecar cover.jpg /
             # cover.png in the same folder when a file's own tags don't carry
@@ -1570,7 +1600,8 @@ async def download_playlist(
                 )
                 if sidecar:
                     app_logger.info(f"Sidecar cover saved for WebM album: {sidecar}")
-                await _warn(progress_callback, _WEBM_COVER_NOTE)
+                await _warn(progress_callback, _WEBM_ALBUM_COVER_NOTE if sidecar
+                            else _WEBM_COVER_NOTE)
 
             # For audio mode, yt-dlp tagged each track individually but
             # left album empty. Stamp album/year/genre on every track using
@@ -1594,6 +1625,7 @@ async def download_playlist(
                             title=track.get('title', ''),
                             artist=track.get('artist') or artist,
                             album=album,
+                            album_artist=artist,
                             year=metadata.get('year', '') or '',
                             genre=metadata.get('genre', '') or '',
                             cover_path=cover,
@@ -1622,6 +1654,7 @@ async def download_playlist(
                                 track_total=int(
                                     metadata.get('album_track_count') or track_count or 0),
                                 album=album,
+                                album_artist=artist,
                                 year=metadata.get('year', '') or '',
                                 genre=metadata.get('genre', '') or '',
                             )

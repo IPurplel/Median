@@ -1196,8 +1196,6 @@ body {
   transition: border-color var(--transition);
 }
 
-.dl-item.status-downloading { border-color: var(--accent); }
-.dl-item.status-error { border-color: var(--red); }
 .dl-item.status-completed { border-color: var(--success); }
 
 .dl-header {

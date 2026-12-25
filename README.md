@@ -2,72 +2,86 @@
 
 [![Tests](https://github.com/IPurplel/Median/actions/workflows/tests.yml/badge.svg)](https://github.com/IPurplel/Median/actions/workflows/tests.yml)
 
-> Self-hosted audio and video downloader. Paste a URL, pick a format, get your file.
+> Self-hosted audio and video downloader. Paste a link, pick a format, get your file.
 
-Supports **YouTube**, **SoundCloud**, **Bandcamp**, and **Spotify**\* — runs entirely on your own machine with Docker.
+Works with **YouTube**, **SoundCloud**, **Bandcamp** and **Spotify**\*, and runs entirely on your own machine with Docker.
 
-<sub>\* Spotify's audio is DRM-protected and cannot be downloaded. Median reads the tracklist from a Spotify link and fetches the matching recordings from YouTube — see [Spotify](#-spotify).</sub>
+<sub>\* Spotify's audio is DRM-protected and can't be downloaded. Median reads the tracklist from a Spotify link and gets the matching recordings from YouTube. See [Spotify](#-spotify).</sub>
+
+<p>
+  <img src="docs/images/desktop.png" alt="An album in Median on a computer: cover, names, the exact files it will make and the songs to pick" width="66%">
+  <img src="docs/images/phone.png" alt="The same album on a phone" width="20.5%">
+</p>
+
+[Features](#-features) · [Quick start](#-quick-start) · [Update button](#-the-update-button) · [Configuration](#️-configuration) · [Spotify](#-spotify) · [YouTube sign-in](#-youtube-asks-to-sign-in) · [API](#-api)
 
 ---
 
 ## ✨ Features
 
+### What you can download
+
 | | |
 |---|---|
-| 🎵 **Audio** | MP3, FLAC, AAC · 128 / 192 / 256 / 320 kbps · or **Original**, which copies the source stream without re-encoding it (smaller files, no generation loss) |
-| 🟢 **Spotify Links** | Paste a track, album, playlist or artist URL · the tracklist, cover art and exact durations come from Spotify, the audio from YouTube · files land properly tagged with real titles, artists, album and track numbers instead of `Song (Official Video)` · matches are picked by duration so an album version isn't swapped for the radio edit, and a shaky match is flagged rather than passed off · no account, API key or subscription needed |
-| 🎬 **Video** | MP4, MKV, WebM · 1080p by default, up to 4K when the video has it · a chosen video format is always delivered as video, never quietly as MP3 · chapters and the uploader's Arabic and English subtitles are kept inside the file |
-| 🖼️ **Cover + Audio** | A video made from the album art, for single tracks or full albums · MP4 / MKV / WebM · the art is never enlarged, and AAC audio goes into MP4 untouched · choosing MP4 for a SoundCloud or Bandcamp link makes this video |
-| 🏷️ **Tags & Cover Art** | Title, artist, album, year, genre, and cover embedded in every format that supports it (ID3 / Vorbis / MP4 atom / MKV attachment) · WebM can't embed art, so a sidecar cover + note is provided instead |
-| 🔗 **Several Links** | One row per link, each with its own format and download button |
-| 👁️ **Preview** | The exact file name, picture size, sound and approximate size before you download · a note when you already downloaded the link |
-| 📀 **Playlists** | Full album downloads · optional single-file merge with chapter markers · track order and chapters always match the album · SoundCloud and Bandcamp albums download three songs at a time |
-| ☑️ **Pick Your Tracks** | Every track on an album is listed with a tick box — untick the songs you don't want and only the rest are downloaded · works for separate tracks and merged files alike · picked songs keep their original album track numbers |
-| 🗂️ **Whole Discography** | Paste one album URL (or a Spotify artist link) and queue every album by that artist · pick which ones from a checklist · each album lands in its own folder with its own cover, tags and `description.md` · grab the lot afterwards as one zip named after the band, a folder per album · albums that failed are listed inside the archive rather than quietly missing · a batch is remembered by the server, so refreshing the page or coming back hours later still gets you the zip |
-| 📥 **Sensible Delivery** | A single track, or an album merged into one file, downloads as plain playable audio — you only get a ZIP when there's genuinely more than one file to carry · large downloads stream to disk instead of being buffered in the browser, so they show real progress and can resume |
-| 🔁 **Resilient Downloads** | Transient failures (expired URLs, dropped connections, `HTTP 416` from a stale resume) are retried once automatically on a clean slate · failures that a retry can't fix are recognised and not re-attempted · a **Retry** button repeats a failed download with the same options · a download cut off by a server restart carries on by itself, keeping the songs it had · **Get the missing songs** fetches only what an album lacks · half-written `.part` files are deleted when a download fails or is cancelled, and a scheduled sweep clears any stragglers |
-| 🎚️ **Crossfade** | Blend merged tracks into each other (0.5–12s, audio & video) · chapter times auto-corrected for the overlap · falls back to hard cuts with a visible note when not feasible |
-| 📑 **Chapters & Description** | Chapter table on finished merges with one-click *Copy for YouTube description* · optional `description.md` bundled in the zip: tracklist, lyrics, source link, release date, hashtag tags, and artist credits · in a discography zip every album gets its own, inside its folder — written a second time if the first attempt fell over, since a generated file has no copy on disk to fall back on |
-| 📝 **Lyrics** | Bandcamp lyrics fetched automatically and embedded in the media tags (ID3 USLT / ©lyr / Vorbis) per track — combined into one tag for merged albums — plus included in `description.md` · cover videos also get a lyrics track you can switch on in the player, when [LRCLIB](https://lrclib.net) has timed lyrics for the song |
-| 🎨 **Custom Covers** | Upload your own image · 1:1, 4:3, 16:9, 9:16, Original ratio · 480p / 720p / 1080p / Original resolution · empty space filled with the blurred cover (adjustable) or a color taken from it |
-| ⏱️ **Time Remaining** | Live countdown and transfer rate while a download runs · album estimates are weighted by track length, so a 30-second interlude doesn't skew them · shown only once there's enough evidence to be worth trusting, and never for a phase whose duration isn't knowable |
-| ▶️ **Player** | Listen to or watch a finished download on the page · albums play song after song |
-| ✂️ **Cut Out Ads** | Optional, for YouTube and Spotify links · removes sponsor messages and the parts of a music video that aren't the song, using [SponsorBlock](https://sponsor.ajay.app) |
-| 📋 **History** | Every download logged with size and format · re-download button while the file is still on the server |
-| 🌈 **Themes** | Dark / light toggle plus six extra color themes cycled with one button |
-| ⚠️ **Transparent Fallbacks** | Skipped tracks, crossfade fallbacks, and format limits surface as notes under the download — never silent |
-| 📊 **Statistics** | Per-platform and per-artist download totals |
-| 💾 **Backups** | One-click backup and restore |
-| 🧹 **Auto-cleanup** | Files deleted after a configurable interval · mark files as "Keep" to exempt · discography batches are held until you collect the zip, then removed minutes later · a **Clean now** button frees everything immediately when the disk fills up, optionally including files Median has no record of, and always leaving in-progress downloads alone |
-| 🔔 **Notifications** | Optional browser notification when a download finishes (needs `localhost` or HTTPS) |
-| ✏️ **Edit Names** | Correct the band, album, year and song names before downloading · used in the tags, file names and `description.md` |
-| ⭐ **Follow Artists** | Median checks followed Bandcamp artists for new albums and tells you · automatic download can be switched on per artist |
-| 💽 **Storage** | Free space on the server, with a warning before it runs out |
-| 🔄 **Reproducible updates** | yt-dlp is part of the image · Median says when a newer one is out, and `docker compose build --no-cache median && docker compose up -d` installs it |
-| 🔒 **Optional Auth** | Protect your instance with a bearer token |
+| 🎵 **Audio** | MP3, FLAC or AAC at 128 to 320 kbps, or **Original**, which keeps the site's own sound without converting it. When the site has less than you chose, Median says so |
+| 🎬 **Video** | MP4, MKV or WebM. 1080p unless you choose another size, up to 4K when the video has it. YouTube videos keep their chapters, and their Arabic and English subtitles when the uploader added them |
+| 🖼️ **Cover + Audio** | A video made from the cover art, for one song or a whole album. The cover is never enlarged. MP4 from a SoundCloud or Bandcamp link makes this video |
+| 📀 **Albums and playlists** | As separate songs, or merged into one file with chapters. Up to 8 songs at a time from SoundCloud and Bandcamp, 5 from YouTube and Spotify |
+| 🗂️ **Whole discography** | Every album by an artist from one link. Pick the ones you want and get them in one ZIP, a folder for each |
+| 🟢 **Spotify links** | Songs, albums, playlists and artists, with Spotify's names, cover and track numbers. No account needed |
+| 🔗 **Several links** | A row for each link, with its own format and download button |
+
+### Before you download
+
+| | |
+|---|---|
+| 👁️ **Preview** | The exact file name, picture size, sound and approximate size, and a note when you already have it |
+| ☑️ **Pick your songs** | Untick what you don't want. The rest keep their numbers on the album |
+| ✏️ **Edit names** | Correct the band, album, year and song names. Used in the tags, the file names and `description.md` |
+| 🎨 **Your own cover** | For cover videos: upload a picture, choose its shape and size, and fill the empty space with the blurred cover or a color from it |
+| 🎚️ **Crossfade** | Blend the songs of a merged file into each other, 0.5 to 12 seconds |
+| ✂️ **Cut out ads** | For YouTube and Spotify links, off by default. Removes sponsor messages, "subscribe" reminders and the parts of a music video that aren't the song. It uses [SponsorBlock](https://sponsor.ajay.app), where viewers mark these parts, so a video nobody has marked stays whole. A real video is encoded again to cut it exactly, which takes longer |
+
+### What you get
+
+| | |
+|---|---|
+| 🏷️ **Tags and cover** | Title, artist, album, year, genre, track number and cover inside the file. WebM can't hold a cover, so WebM albums get it as a picture beside the songs |
+| 📝 **Lyrics** | Bandcamp lyrics go into the tags. Cover videos also get lyrics you can switch on in your player, when [LRCLIB](https://lrclib.net) has them with timing |
+| 📑 **Description** | An optional `description.md` with the tracklist, lyrics, links, release date and credits. Merged albums have their chapters ready to copy for YouTube |
+| 📥 **Simple files** | One file comes as it is, and more than one as a ZIP. An interrupted download can go on where it stopped, except the ZIP of a whole discography |
+| ▶️ **Player** | Listen to or watch the result on the page |
+
+### Looking after itself
+
+| | |
+|---|---|
+| 🔁 **Second chances** | A failed download is tried again, has a **Retry** button, and carries on after a server restart. **Get the missing songs** fetches only what an album lacks, and **Wrong version?** swaps a Spotify match |
+| ⚠️ **Nothing in silence** | Skipped songs, fallbacks and limits are written under the download |
+| ⭐ **Follow artists** | Tells you about new albums of the Bandcamp artists you follow, and downloads them if you switch that on |
+| 🔄 **Update button** | Says when a new version of Median is out and installs it with one press. [It needs one command first](#-the-update-button) |
+| 🧹 **Cleanup** | Files are deleted after 90 to 180 minutes unless you press **Keep**. **Clean now** frees the space at once, and Median warns before the disk is full |
+| 💾 **Backup and restore** | Your files, history and followed artists in one ZIP. Restoring only adds what is missing, on this server or another one |
+| 📊 **History and statistics** | Everything you downloaded, by site and by artist |
+| 🔔 **Notifications** | When a download finishes. Browsers only allow this on `localhost` or HTTPS, so not on an address like `http://192.168.1.10:8080` |
+| 🌈 **Themes** | Dark, light and six color themes, on computers, tablets and phones |
+| 🔒 **Password** | Optional. Protects everything that changes something with a token |
 
 ---
 
-## 🚀 Quick Start
+## 🚀 Quick start
 
-### Requirements
-
-- Docker and Docker Compose — that's it.
-
-### 1. Clone
+You only need Docker with Docker Compose.
 
 ```bash
 git clone https://github.com/IPurplel/Median.git
 cd Median
+bash startup.sh
 ```
 
-### 2. Configure
+Then open **http://localhost:8080** 🎉
 
-```bash
-cp .env.example .env
-```
-
-The defaults work out of the box. See [Configuration](#️-configuration) for all options.
+The script makes the `.env` file for you, and the defaults work as they are. To do it by hand: `cp .env.example .env`, then `docker compose up -d`.
 
 To run it beside another copy of Median, set these two in `.env` first. Each copy keeps its own downloads and database.
 
@@ -76,30 +90,17 @@ PORT=8081
 MEDIAN_NAME=median2
 ```
 
-### 3. Start
-
-```bash
-bash startup.sh
-```
-
-Or manually:
-
-```bash
-docker compose up -d
-```
-
-Open **http://localhost:8080** 🎉
-
 ---
 
-### 4. The update button (optional)
+## 🔄 The update button
+
+Run this once in Median's folder:
 
 ```bash
 sudo bash updater/install.sh
 docker compose up -d
 ```
 
-Median then says when a newer version is out and installs it with one press.
 It needs Linux with systemd, and a folder that was cloned with git. A small
 service beside the containers does the work: the site itself gets no access to
 Docker and can't choose what is installed. The database is copied first, the
@@ -107,11 +108,21 @@ site stays up while the new version is built, and the version before it comes
 back by itself if the new one doesn't start. `sudo bash updater/install.sh --remove`
 takes the button away.
 
+Without the button, update by hand:
+
+```bash
+git pull
+bash startup.sh
+```
+
+If downloads start failing, a newer yt-dlp often helps. Median says when one is
+out, and this installs it: `docker compose build --no-cache median && docker compose up -d`
+
 ---
 
 ## ⚙️ Configuration
 
-All options live in `.env`. None are required — the defaults are production-ready.
+All options live in `.env`, and none are required. After a change, run `docker compose up -d`.
 
 | Variable | Default | Description |
 |---|---|---|
@@ -135,7 +146,8 @@ All options live in `.env`. None are required — the defaults are production-re
 | `YT_MATCH_VERIFY` | `3` | Top candidates checked for availability before giving up on a track |
 | `BATCH_HOLD_HOURS` | `3` | Hours a finished discography batch is kept from auto-cleanup while waiting to be collected |
 | `BATCH_DELETE_MINUTES` | `3` | Minutes after the combined zip is downloaded before the server's album copies are deleted |
-| `MEDIAN_API_TOKEN` | _(unset)_ | Bearer token for the API — empty means no auth required |
+| `YTDLP_COOKIES_FILE` | _(unset)_ | Cookies for [YouTube's sign-in check](#-youtube-asks-to-sign-in) |
+| `MEDIAN_API_TOKEN` | _(unset)_ | Token that protects the site. Empty means anyone who can open it can use it |
 | `HISTORY_RETENTION_DAYS` | `90` | Days to keep history entries (0 = keep forever) |
 | `LOG_FORMAT` | `text` | `text` or `json` |
 
@@ -173,7 +185,7 @@ asked for again.
 | Bandcamp | ✅ | ➖ | ✅ |
 | Spotify | ✅\* | ➖ | ✅ |
 
-Any site supported by [yt-dlp](https://github.com/yt-dlp/yt-dlp) may work, but only the four above are tested and officially supported.
+Any site supported by [yt-dlp](https://github.com/yt-dlp/yt-dlp) may work, but only the four above are tested.
 
 ---
 
@@ -244,13 +256,13 @@ What Median does instead is what tools like spotDL do: it reads the **metadata**
 
 ## 📁 File Naming
 
-Files follow the `Artist Name - Title.ext` convention. Playlists create a folder with numbered tracks:
+Files follow the `Artist Name - Title.ext` convention. Albums and playlists have numbered songs:
 
 ```
 Artist Name - Album Name/
-  01 - Track One.mp3
-  02 - Track Two.mp3
-  03 - Track Three.mp3
+  001 - Track One.mp3
+  002 - Track Two.mp3
+  003 - Track Three.mp3
 ```
 
 Merged playlists produce a single file: `Artist Name - Album Name.mp3`
@@ -268,10 +280,10 @@ A whole-discography download queues each album separately, so they stay organize
 
 ```
 Artist Name - First Album/
-  01 - Track One.mp3
+  001 - Track One.mp3
   ...
 Artist Name - Second Album/
-  01 - Track One.mp3
+  001 - Track One.mp3
   ...
 ```
 
@@ -291,10 +303,9 @@ Data is stored in named Docker volumes that survive container restarts:
 | Volume | Path | Contents |
 |---|---|---|
 | `median_downloads` | `/app/downloads` | Downloaded files |
-| `median_backups` | `/app/backups` | Database backups |
+| `median_backups` | `/app/backups` | Backups, and copies of the database from before each update |
 | `median_database` | `/app/database` | SQLite database |
 | `median_logs` | `/app/logs` | Application logs |
-
 
 ---
 
@@ -327,15 +338,19 @@ The full API is served at `/api/`. Key endpoints:
 | `POST` | `/api/download/{id}/keep` | Mark a file to skip auto-cleanup |
 | `GET` | `/api/cleanup/preview` | How many files and how much space a manual cleanup would free |
 | `POST` | `/api/cleanup/now` | Delete every finished download immediately (skips anything still downloading) · `?include_orphans=true` also removes files Median has no record of |
-| `DELETE` | `/api/download/{id}` | Cancel a download |
-| `GET` | `/api/download/{id}/file` | Download the finished result — plain audio for a single file, ZIP when there's more than one |
+| `DELETE` | `/api/download/{id}` | Cancel a running download |
+| `GET` | `/api/download/{id}/file` | Download the finished result: one file as it is, or a ZIP when there's more than one. Supports ranges |
 | `GET` | `/api/download/{id}/chapters` | Chapter list of a merged file with YouTube-ready timestamps |
 | `GET` | `/api/download/{id}/description.md` | Markdown description (tracklist, source, tags, credits) |
 | `GET` | `/api/queue` | Active and queued downloads |
 | `GET` | `/api/history` | Completed download history |
 | `GET` | `/api/statistics` | Download statistics |
-| `POST` | `/api/backup` | Create a database backup |
+| `GET` · `POST` | `/api/backup` | List the backups · make one of the files, history and followed artists |
 | `GET` | `/api/backup/{id}/download` | Download a backup |
+| `POST` | `/api/backup/upload` | Add a saved backup to the list, with the ZIP as the request body |
+| `POST` | `/api/backup/{id}/restore` | Bring back what is missing from a backup |
+| `DELETE` | `/api/backup/{id}` | Delete a backup |
+| `GET` · `POST` | `/api/update` | Whether a new version is out · install it (with the update button set up) |
 | `POST` | `/api/cover/upload` | Upload a custom cover image |
 | `POST` | `/api/cover/preview` | Preview a cover with settings applied |
 
@@ -382,8 +397,9 @@ python -m pytest backend/tests -q
 ```
 
 Use the same path variables as above — the defaults point at `/app/...`,
-which only exists inside the container. The tests stub yt-dlp and ffmpeg, so
-no network is needed. GitHub Actions runs them on every push and pull request.
+which only exists inside the container. The tests need ffmpeg but no network. GitHub Actions runs them on every push and pull request.
+
+Bugs that were found and fixed are described in [docs/BUG_REGISTRY.md](docs/BUG_REGISTRY.md).
 
 ---
 
@@ -400,4 +416,4 @@ no network is needed. GitHub Actions runs them on every push and pull request.
 
 ## 📄 License
 
-MIT
+[MIT](LICENSE)

@@ -1,4 +1,4 @@
-"""Regression tests for the bugs in BUG_REGISTRY.md.
+"""Regression tests for the bugs in docs/BUG_REGISTRY.md.
 
 Each test names the registry ID it guards. Nothing here touches the network
 or needs ffmpeg — yt-dlp and ffmpeg are stubbed at their call sites. Run with:
@@ -6,6 +6,7 @@ or needs ffmpeg — yt-dlp and ffmpeg are stubbed at their call sites. Run with:
     py -3 -m pytest backend/tests/test_registry_fixes.py
 """
 import asyncio
+import subprocess
 import threading
 from pathlib import Path
 
@@ -198,10 +199,9 @@ def test_mp4_selector_pairs_mp4_video_with_m4a_audio():
 
 # ── BE-006: WebM merges use WebM codecs ──────────────────────────────────────
 
-@pytest.mark.parametrize('reencoded', [False, True])
-def test_webm_merge_uses_vp9_and_opus(reencoded, monkeypatch):
+def test_webm_merge_uses_vp9_and_opus(monkeypatch):
     monkeypatch.setattr(ce, '_vp9_encoder', lambda: 'libvpx-vp9')
-    args = ce._merge_video_codecs('webm', reencoded=reencoded)
+    args = ce._merge_video_codecs('webm')
     assert args[args.index('-c:v') + 1] == 'libvpx-vp9'
     assert args[args.index('-c:a') + 1] == 'libopus'
     assert ce.settings.VIDEO_CODEC_H264 not in args
@@ -210,7 +210,7 @@ def test_webm_merge_uses_vp9_and_opus(reencoded, monkeypatch):
 
 @pytest.mark.parametrize('fmt', ['mp4', 'mkv'])
 def test_mp4_and_mkv_merges_keep_h264_and_aac(fmt):
-    args = ce._merge_video_codecs(fmt, reencoded=False)
+    args = ce._merge_video_codecs(fmt)
     assert args[args.index('-c:v') + 1] == ce.settings.VIDEO_CODEC_H264
     assert args[args.index('-c:a') + 1] == ce.settings.AUDIO_CODEC_AAC
 
@@ -712,6 +712,35 @@ def test_identical_inputs_are_joined_without_reencoding(tmp_path, monkeypatch):
     assert seen[0][seen[0].index('-c') + 1] == 'copy'
 
 
+def _clip(path, size, cover):
+    video = path.with_name(f'bare_{path.name}')
+    for args in (
+        ['-f', 'lavfi', '-i', f'testsrc=s={size}:r=25:d=2', '-f', 'lavfi', '-i',
+         'sine=d=2', '-c:v', 'libx264', '-c:a', 'aac', str(video)],
+        ['-i', str(video), '-i', str(cover), '-map', '0', '-map', '1', '-c', 'copy',
+         '-disposition:v:1', 'attached_pic', str(path)],
+    ):
+        subprocess.run(['ffmpeg', '-v', 'error', '-y', *args], check=True)
+    return str(path)
+
+
+@pytest.mark.parametrize('crossfade', [False, True])
+def test_a_merge_keeps_the_moving_picture_when_the_cover_is_larger(tmp_path, crossfade):
+    cover = tmp_path / 'cover.jpg'
+    subprocess.run(['ffmpeg', '-v', 'error', '-f', 'lavfi', '-i', 'color=red:s=1280x720',
+                    '-frames:v', '1', str(cover)], check=True)
+    files = [_clip(tmp_path / 'a.mp4', '640x360', cover),
+             _clip(tmp_path / 'b.mp4', '320x240', cover)]
+    out = str(tmp_path / 'out.mp4')
+    assert asyncio.run(ce.concatenate_video(
+        files, out, 'mp4', crossfade=crossfade, crossfade_duration=1))
+    seen = subprocess.run(
+        ['ffprobe', '-v', 'error', '-select_streams', 'v', '-count_frames', '-show_entries',
+         'stream=width,height,nb_read_frames', '-of', 'csv=p=0', out],
+        capture_output=True, text=True, check=True).stdout.strip().split(',')
+    assert seen[:2] == ['640', '360'] and int(seen[2]) >= 75
+
+
 def test_stream_copy_rules():
     h264 = (('video', 'h264', 1280, 720, '30/1', None, None),
             ('audio', 'aac', None, None, '0/0', '44100', 2))
@@ -725,7 +754,7 @@ def test_stream_copy_rules():
 
 
 def test_webm_reencode_uses_fast_vp9_settings_and_timeouts_scale():
-    args = ce._merge_video_codecs('webm', reencoded=False)
+    args = ce._merge_video_codecs('webm')
     assert args[args.index('-deadline') + 1] == 'realtime'
     assert '-row-mt' in args
     assert ce._scaled_timeout(600, 3600, 4) == 14400
@@ -831,7 +860,7 @@ def test_full_backup_skips_cover_cache_and_temp_dirs(tmp_path, monkeypatch):
 
     result = asyncio.run(backup_manager.create_backup())
     with zipfile.ZipFile(result['path']) as zf:
-        assert zf.namelist() == ['A - B/01 - Song.mp3']
+        assert zf.namelist() == [backup_manager.DATABASE_IN_ZIP, 'A - B/01 - Song.mp3']
 
 
 # BE-028: output names are claimed atomically

@@ -11,6 +11,7 @@ import threading
 import pytest
 
 from backend.utils import ydl_opts_builder as y
+from backend.utils.cut import cut_out
 
 
 def _ffmpeg(*args):
@@ -20,7 +21,7 @@ def _ffmpeg(*args):
 @pytest.fixture(scope='module')
 def site(tmp_path_factory):
     root = tmp_path_factory.mktemp('site')
-    _ffmpeg('-f', 'lavfi', '-i', 'testsrc=s=160x90:r=10:d=20', '-c:v', 'libx264', '-g', '10',
+    _ffmpeg('-f', 'lavfi', '-i', 'testsrc=s=160x90:r=10:d=20', '-c:v', 'libx264', '-g', '250',   # one keyframe, like a long YouTube shot
             str(root / 'v.mp4'))
     _ffmpeg('-f', 'lavfi', '-i', 'sine=d=20', '-c:a', 'aac', str(root / 'a.m4a'))
     _ffmpeg('-f', 'lavfi', '-i', 'color=s=64x64:d=1', '-frames:v', '1', str(root / 't.jpg'))
@@ -95,6 +96,14 @@ def test_a_video_keeps_its_chapters_and_written_subtitles(site, tmp_path, fmt):
     assert abs(length - 20) < 0.5
 
 
+def test_a_video_says_what_it_is(site, tmp_path):
+    _run(_video(site), tmp_path, 'video', 'mkv')
+    tags = json.loads(subprocess.run(
+        ['ffprobe', '-v', 'error', '-show_entries', 'format_tags', '-of', 'json',
+         str(tmp_path / 'out.mkv')], capture_output=True, text=True).stdout)['format']['tags']
+    assert tags['title'] == 'Clip'
+
+
 def test_a_refused_subtitle_does_not_cost_the_video(site, tmp_path):
     info = _video(site)
     info['subtitles']['ar'][0]['url'] = f'{site}/gone.vtt'
@@ -108,13 +117,27 @@ def test_other_languages_and_merges_ask_for_no_subtitles(site, tmp_path):
 
 
 @pytest.mark.parametrize('kind,fmt,bitrate', [
-    ('video', 'mp4', ''), ('audio', 'mp3', '192'), ('audio', 'flac', '')])
+    ('video', 'mp4', ''), ('video', 'mkv', ''), ('audio', 'mp3', '192'), ('audio', 'flac', '')])
 def test_ads_are_cut_out_and_chapters_move_with_them(site, tmp_path, segments, kind, fmt, bitrate):
     segments(AD)
     _, chapters, length = _run(_video(site), tmp_path, kind, fmt, skip_segments=True)
-    assert abs(length - 16) < 1.2
+    assert abs(length - 16) < 0.15
     if fmt != 'flac':
-        assert chapters[-1][0] == 'Song' and abs(chapters[-1][1] - 6) <= 1
+        assert chapters[-1][0] == 'Song' and chapters[-1][1] == 6
+
+
+def test_the_cut_starts_and_ends_where_it_was_marked(tmp_path):
+    """What is marked is silent, and every bit of it has to go, up to the very end."""
+    source, target = tmp_path / 'a.webm', tmp_path / 'b.webm'
+    _ffmpeg('-f', 'lavfi', '-i', "aevalsrc='sin(440*2*PI*t)*(gte(t,2)-between(t,9.3,14.7)-gte(t,19))':d=19.7",
+            '-c:a', 'libopus', str(source))
+    cut_out(str(source), str(target), [(0, 2), (9.3, 14.7), (19, 19.2)])
+    heard = subprocess.run(['ffmpeg', '-i', str(target), '-af', 'silencedetect=n=-30dB:d=0.05',
+                            '-f', 'null', '-'], capture_output=True, text=True, check=True).stderr
+    assert 'silence_start' not in heard
+    length = float(subprocess.run(['ffprobe', '-v', 'error', '-show_entries', 'format=duration',
+                                   '-of', 'csv=p=0', str(target)], capture_output=True, text=True).stdout)
+    assert abs(length - 11.6) < 0.1
 
 
 def test_nothing_is_cut_unless_asked_or_when_the_service_is_down(site, tmp_path, segments):

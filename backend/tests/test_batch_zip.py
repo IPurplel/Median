@@ -7,7 +7,6 @@ release. Uses a temporary SQLite database — no network, no yt-dlp. Run with:
     py -3 -m pytest backend/tests/test_batch_zip.py
 """
 import io
-import sqlite3
 import uuid
 import zipfile
 
@@ -129,8 +128,8 @@ def test_zip_gives_each_album_its_own_folder(client, batch_env):
     assert 'filename="The Artist.zip"' in r.headers['content-disposition']
 
     names = _open_zip(r).namelist()
-    assert "First/Song One.mp3" in names
-    assert "First/Song Two.mp3" in names
+    assert "First/001 - Song One.mp3" in names
+    assert "First/002 - Song Two.mp3" in names
     # A merged album is one file, but still gets a folder so everything
     # unzips the same way
     assert "Second/Second.mp3" in names
@@ -140,7 +139,7 @@ def test_zip_gives_each_album_its_own_folder(client, batch_env):
 def test_zip_is_readable_and_lists_failed_albums(client, batch_env):
     zf = _open_zip(client.get(f"/api/discography/batch/{BATCH}/file"))
     assert zf.testzip() is None          # CRCs check out
-    assert zf.read("First/Song One.mp3") == b"one"
+    assert zf.read("First/001 - Song One.mp3") == b"one"
 
     note = zf.read("MISSING ALBUMS.txt").decode()
     assert "Third" in note and "Video unavailable" in note

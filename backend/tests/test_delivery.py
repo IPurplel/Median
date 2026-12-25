@@ -310,3 +310,12 @@ def test_a_spotify_cover_wins_over_the_video_frame(tmp_path, monkeypatch):
     assert pick('https://cover', release_first=True) == str(release)
     assert pick('gone', release_first=True) == str(frame)
     assert pick('https://cover') == str(frame)
+
+
+@pytest.mark.parametrize('codec,got,asked,said', [
+    ('mp3', 128, '320', True), ('mp3', 128, '192kbps', True), ('mp3', 192, '192', False),
+    ('mp3', 128, 'original', False), ('aac', 128, '320', True), ('aac', 255, '320', False),
+    ('flac', 900, '', False)])
+def test_less_than_was_asked_for_is_said(codec, got, asked, said):
+    note = downloader._low_source_note({'acodec': codec, 'abr': got}, asked)
+    assert bool(note) == said and (not said or f'{got} kbps' in note)

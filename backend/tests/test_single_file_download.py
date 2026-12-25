@@ -103,7 +103,7 @@ def test_separate_track_album_still_gets_a_zip(client, env):
     assert r.status_code == 200
     assert '.zip' in r.headers['content-disposition']
     names = zipfile.ZipFile(io.BytesIO(r.content)).namelist()
-    assert sorted(names) == ['First.mp3', 'Second.mp3']
+    assert sorted(names) == ['001 - First.mp3', '002 - Second.mp3']
 
 
 def test_single_file_with_a_description_still_gets_a_zip(client, env):
@@ -128,3 +128,28 @@ def test_path_outside_the_download_folder_is_refused(client, env, tmp_path):
     outside.write_bytes(b"nope")
     did = env['add'](file_path=str(outside))
     assert client.get(f"/api/download/{did}/file").status_code == 403
+
+
+@pytest.mark.parametrize('kind', ['single', 'album'])
+def test_an_interrupted_download_can_go_on(client, env, kind):
+    did = env['add'](file_path=str(env[kind]), is_playlist=int(kind == 'album'),
+                     include_description=int(kind == 'album'))
+    url = f"/api/download/{did}/file"
+    whole = client.get(url)
+    tag = whole.headers['etag']
+    rest = client.get(url, headers={'Range': 'bytes=5-', 'If-Range': tag})
+    assert rest.status_code == 206
+    assert whole.content[:5] + rest.content == whole.content
+    assert rest.headers['content-range'] == f"bytes 5-{len(whole.content) - 1}/{len(whole.content)}"
+    # Another file by now: from the start, never glued to the old beginning.
+    assert client.get(url, headers={'Range': 'bytes=5-', 'If-Range': '"old"'}).content == whole.content
+
+
+def test_a_resumed_archive_leaves_no_copy_behind(client, env, tmp_path, monkeypatch):
+    import tempfile
+    (tmp_path / 't').mkdir()
+    monkeypatch.setattr(tempfile, 'tempdir', str(tmp_path / 't'))
+    did = env['add'](file_path=str(env['album']), is_playlist=1)
+    for asked in ('bytes=3-', 'bytes=999999999-'):
+        client.get(f"/api/download/{did}/file", headers={'Range': asked})
+    assert list((tmp_path / 't').iterdir()) == []

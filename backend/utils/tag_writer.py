@@ -24,6 +24,7 @@ def write_tags(
     track: int = 0,
     track_total: int = 0,
     clear_track: bool = False,
+    album_artist: str = '',
 ) -> bool:
     """Write tags onto an audio file. Returns True on success.
 
@@ -43,6 +44,7 @@ def write_tags(
         'title': (title or '').strip(),
         'artist': (artist or '').strip(),
         'album': (album or '').strip(),
+        'album_artist': (album_artist or '').strip(),
         'year': (year or '').strip(),
         'genre': (genre or '').strip(),
         'track': int(track or 0),
@@ -192,7 +194,7 @@ def _cover(cover_path: str) -> tuple:
 def _write_mp3(file_path: str, f: dict, cover_path: Optional[str]):
     from mutagen.id3 import (
         ID3, ID3NoHeaderError,
-        TIT2, TPE1, TALB, TDRC, TYER, TCON, APIC, TRCK,
+        TIT2, TPE1, TPE2, TALB, TDRC, TYER, TCON, APIC, TRCK,
     )
 
     try:
@@ -203,6 +205,7 @@ def _write_mp3(file_path: str, f: dict, cover_path: Optional[str]):
     if f['title']:  tags['TIT2'] = TIT2(encoding=3, text=f['title'])
     if f['artist']: tags['TPE1'] = TPE1(encoding=3, text=f['artist'])
     if f['album']:  tags['TALB'] = TALB(encoding=3, text=f['album'])
+    if f['album_artist']: tags['TPE2'] = TPE2(encoding=3, text=f['album_artist'])
     if f['genre']:  tags['TCON'] = TCON(encoding=3, text=f['genre'])
     if f['clear_track'] or f['track']:
         tags.delall('TRCK')
@@ -249,6 +252,9 @@ def _write_flac(file_path: str, f: dict, cover_path: Optional[str]):
     if f['title']:  audio['title'] = f['title']
     if f['artist']: audio['artist'] = f['artist']
     if f['album']:  audio['album'] = f['album']
+    if f['album_artist']:
+        audio.pop('album_artist', None)   # yt-dlp's spelling of the same field
+        audio['albumartist'] = f['album_artist']
     if f['year']:   audio['date'] = f['year']
     if f['genre']:  audio['genre'] = f['genre']
     if f['clear_track']:
@@ -277,6 +283,7 @@ def _write_mp4(file_path: str, f: dict, cover_path: Optional[str]):
     if f['title']:  audio['\xa9nam'] = [f['title']]
     if f['artist']: audio['\xa9ART'] = [f['artist']]
     if f['album']:  audio['\xa9alb'] = [f['album']]
+    if f['album_artist']: audio['aART'] = [f['album_artist']]
     if f['year']:   audio['\xa9day'] = [f['year']]
     if f['genre']:  audio['\xa9gen'] = [f['genre']]
     if f['clear_track']:
@@ -301,6 +308,9 @@ def _write_ogg(file_path: str, f: dict, cover_path: Optional[str], opus: bool):
     if f['title']:  audio['title'] = f['title']
     if f['artist']: audio['artist'] = f['artist']
     if f['album']:  audio['album'] = f['album']
+    if f['album_artist']:
+        audio.pop('album_artist', None)   # yt-dlp's spelling of the same field
+        audio['albumartist'] = f['album_artist']
     if f['year']:   audio['date'] = f['year']
     if f['genre']:  audio['genre'] = f['genre']
     if f['clear_track']:
