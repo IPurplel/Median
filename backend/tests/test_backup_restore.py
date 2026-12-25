@@ -105,6 +105,29 @@ def test_a_saved_backup_can_be_added_on_another_server(site, tmp_path):
     assert site.post(f"/api/backup/{added['id']}/restore").json()['downloads'] == 1
 
 
+def test_downloads_can_be_kept_elsewhere_on_the_other_server(site, tmp_path, monkeypatch):
+    folder = _album(tmp_path)
+    made = site.post('/api/backup', json={}).json()
+    _wipe(folder)
+    monkeypatch.setattr(settings, 'UPLOAD_FOLDER', str(tmp_path / 'music'))
+
+    assert site.post(f"/api/backup/{made['id']}/restore").json()['downloads'] == 1
+    there = tmp_path / 'music' / 'Band - Album'
+    assert (there / '01 - Song.mp3').read_bytes() == b'song 1'
+    assert _sql('SELECT file_path FROM downloads') == [{'file_path': str(there)}]
+
+
+def test_a_song_missing_from_an_album_comes_back(site, tmp_path):
+    folder = _album(tmp_path)
+    made = site.post('/api/backup', json={}).json()
+    (folder / '01 - Song.mp3').write_bytes(b'mine')
+    (folder / '02 - Song.mp3').unlink()
+
+    assert site.post(f"/api/backup/{made['id']}/restore").json()['downloads'] == 1
+    assert (folder / '01 - Song.mp3').read_bytes() == b'mine'
+    assert (folder / '02 - Song.mp3').read_bytes() == b'song 2'
+
+
 def test_something_else_is_not_taken_for_a_backup(site, tmp_path):
     assert site.post('/api/backup/upload', content=b'hello').status_code == 400
     assert list((tmp_path / 'backups').iterdir()) == []
@@ -127,6 +150,7 @@ def test_a_forged_backup_cannot_reach_outside_the_downloads(site, tmp_path):
     db.close()
     forged = tmp_path / 'forged.zip'
     with zipfile.ZipFile(forged, 'w') as zf:
+        zf.comment = str(tmp_path).encode()   # would turn ../ into a way out
         zf.write(tmp_path / 'forged.db', backup_manager.DATABASE_IN_ZIP)
         zf.writestr('../victim.txt', 'replaced')
         zf.writestr('loose.mp3', 'x')

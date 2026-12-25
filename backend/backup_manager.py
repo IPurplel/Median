@@ -103,6 +103,7 @@ async def create_backup(
             compression=zipfile.ZIP_DEFLATED,
             compresslevel=settings.BACKUP_COMPRESSION_LEVEL
         ) as zf:
+            zf.comment = os.fsencode(download_dir)   # what the paths in it start with
             zf.write(snapshot, DATABASE_IN_ZIP)
             for f in files_to_backup:
                 try:
@@ -252,25 +253,35 @@ def _restore(archive: Path) -> dict:
 
         db = get_db()
         try:
-            finished = {r['id'] for r in db.execute(
+            finished = {r['id']: Path(r['file_path']).resolve() for r in db.execute(
                 "SELECT id, file_path FROM downloads WHERE status = 'completed'")
                 if r['file_path'] and os.path.exists(r['file_path'])}
             busy = {r['id'] for r in db.execute(
                 "SELECT id FROM downloads WHERE status IN ('queued', 'downloading')")}
+
+            def here(path: str) -> Path:
+                """Where it goes on this server, which may keep downloads elsewhere."""
+                if zf.comment and Path(path).is_relative_to(os.fsdecode(zf.comment)):
+                    path = root / Path(path).relative_to(os.fsdecode(zf.comment))
+                return Path(path).resolve()
 
             # Which files belong to which download, and are not here any more.
             wanted, back = {}, []
             for row in found['downloads']:
                 row['request'] = None
                 row['batch_id'] = row['collected_at'] = None
-                path = Path(row['file_path']).resolve() if row.get('file_path') else None
+                path = here(row['file_path']) if row.get('file_path') else None
                 mine = {}
                 if row['status'] == 'completed' and path and path != root \
                         and path.is_relative_to(root):
                     mine = {t: i for t, i in members.items()
                             if t == path or path in t.parents}
-                if mine and row['id'] not in finished | busy:
-                    wanted.update({t: i for t, i in mine.items() if not t.exists()})
+                missing = {t: i for t, i in mine.items() if not t.exists()}
+                # An album that is still here can have lost some of its songs.
+                if mine and row['id'] not in busy and (
+                        row['id'] not in finished
+                        or missing and finished[row['id']] == path):
+                    wanted.update(missing)
                     back.append(row)
                     # Old files would be cleaned up again within the hour.
                     row['file_path'], row['keep_file'] = str(path), 1
