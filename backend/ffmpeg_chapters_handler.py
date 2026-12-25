@@ -1,5 +1,4 @@
 import os
-import tempfile
 from typing import List, Dict
 from pathlib import Path
 from backend.utils.ffmpeg_handler import run_ffmpeg, get_media_duration
@@ -76,8 +75,8 @@ def generate_ffmpeg_metadata(
         title = track.get('title', f'Track {i+1}')
         artist = track.get('artist', '')
 
-        lines.append(f"\n[CHAPTER]")
-        lines.append(f"TIMEBASE=1/1000")
+        lines.append("\n[CHAPTER]")
+        lines.append("TIMEBASE=1/1000")
         lines.append(f"START={start_ms}")
         lines.append(f"END={end_ms}")
         lines.append(f"title={_escape_meta_value(title)}")

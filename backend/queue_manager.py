@@ -3,9 +3,8 @@ import threading
 import uuid
 import json
 import shutil
-from datetime import datetime
 from pathlib import Path
-from typing import Dict, Optional, Any
+from typing import Dict, Optional
 from backend.db_models import get_db, row_to_dict
 from backend.utils.free_album import use_free_album
 from backend.utils.site_reads import forget_reads

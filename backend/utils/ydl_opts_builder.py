@@ -165,9 +165,7 @@ def cover_container(fmt: str, cover_settings: Optional[dict] = None) -> str:
     return (cover_settings or {}).get('output_format') or 'mp4'
 
 
-AUDIO_FORMATS = {'mp3', 'flac', 'aac'}
 VIDEO_FORMATS = {'mp4', 'mkv', 'webm'}
-AUDIO_FORMATS_OPUS = {'mp3', 'flac', 'aac', 'opus'}
 
 
 def get_ydl_opts(

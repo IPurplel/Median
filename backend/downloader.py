@@ -8,7 +8,6 @@ import shutil
 from pathlib import Path
 from typing import Optional, Dict, Any, Callable
 from backend.config import settings
-from backend.utils.validators import detect_platform, is_playlist_url
 from backend.utils.file_organizer import (
     get_single_track_filename, get_album_filename,
     reserve_playlist_folder,
@@ -26,7 +25,7 @@ from backend.image_processor import (
 from backend.logger import app_logger
 from backend.utils.site_reads import forget_reads
 from backend.utils.ydl_opts_builder import (
-    get_ydl_opts, FORMAT_EXT_MAP, VIDEO_FORMATS, cover_container, new_ydl,
+    get_ydl_opts, FORMAT_EXT_MAP, cover_container, new_ydl,
     is_bot_check, explain_ydl_error,
 )
 from backend.utils.tag_writer import write_tags
@@ -387,7 +386,6 @@ async def download_single(
     quality: str = '',
     skip_segments: bool = False,
 ) -> Dict[str, Any]:
-    import yt_dlp
 
     download_dir = Path(settings.UPLOAD_FOLDER)
     download_dir.mkdir(parents=True, exist_ok=True)
@@ -682,7 +680,6 @@ async def _fetch_with_fallback(
     every hook each poll, which raises DownloadCancelled promptly even when
     the progress hook itself returns early. Cancel is never retried.
     """
-    import yt_dlp
     from yt_dlp.utils import DownloadCancelled
 
     loop = asyncio.get_running_loop()
@@ -1041,7 +1038,6 @@ async def download_playlist(
     on_folder: Optional[Callable] = None,
     local_files: bool = False,
 ) -> Dict[str, Any]:
-    import yt_dlp
 
     download_dir = Path(settings.UPLOAD_FOLDER)
     artist = metadata.get('artist') or 'Unknown Artist'

@@ -1,7 +1,6 @@
 import asyncio
-import json
 import re
-from typing import Optional, Dict, Any
+from typing import Dict, Any
 from yt_dlp.utils import FormatSorter
 from backend.utils.cache_manager import metadata_cache
 from backend.utils.validators import detect_platform, is_playlist_url
@@ -46,7 +45,6 @@ def _extract_spotify(url: str) -> Dict[str, Any]:
 
 async def _do_extract(url: str) -> Dict[str, Any]:
     try:
-        import yt_dlp
         from backend.config import settings
 
         loop = asyncio.get_running_loop()

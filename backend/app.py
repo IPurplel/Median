@@ -12,7 +12,7 @@ from typing import Dict, Optional, List, Literal
 from urllib.parse import urlparse
 
 import aiohttp
-from fastapi import FastAPI, HTTPException, BackgroundTasks, Query, Security, Depends, UploadFile, File, Request
+from fastapi import FastAPI, HTTPException, Query, Security, Depends, UploadFile, File, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, StreamingResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
@@ -27,7 +27,9 @@ from backend.metadata_handler import extract_metadata
 from backend.queue_manager import (
     enqueue_download, cancel_download, get_download_status, get_queue, _cleanup_tasks
 )
-from backend.backup_manager import create_backup, get_backup_list, delete_backup
+from backend.backup_manager import (
+    BackupError, add_backup, create_backup, delete_backup, get_backup_list, restore_backup
+)
 from backend.scheduler import start_scheduler
 from backend.utils.edits import apply_edits
 from backend.utils.validators import validate_url, is_valid_uuid, validate_bitrate
@@ -2350,6 +2352,23 @@ async def statistics():
 async def backup(req: BackupRequest):
     result = await create_backup(req.date_from, req.date_to)
     return result
+
+
+@app.post("/api/backup/upload", dependencies=[Depends(require_token)])
+async def upload_backup(request: Request):
+    """The backup's zip as the request body."""
+    try:
+        return await add_backup(request.stream())
+    except BackupError as e:
+        raise HTTPException(400, str(e))
+
+
+@app.post("/api/backup/{backup_id}/restore", dependencies=[Depends(require_token)])
+async def restore(backup_id: str):
+    try:
+        return await restore_backup(backup_id)
+    except BackupError as e:
+        raise HTTPException(400, str(e))
 
 
 @app.get("/api/backup")

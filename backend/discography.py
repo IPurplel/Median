@@ -147,7 +147,6 @@ def _entries_to_albums(entries: list, platform: str) -> list:
 async def _flat_entries(page_url: str) -> list:
     """Flat-extract a listing page. Returns [] instead of raising — a 404 on
     one candidate page just means we should try the next one."""
-    import yt_dlp
 
     opts = {
         'quiet': True, 'no_warnings': True,

@@ -196,7 +196,6 @@ def _search_query(title: str, artist: str) -> str:
 
 def _search(query: str, limit: int) -> list:
     """Flat YouTube search — metadata only, nothing downloaded."""
-    import yt_dlp
 
     opts = {
         'quiet': True,
@@ -285,18 +284,6 @@ class CandidateProbeError(Exception):
         )
 
 
-def _is_downloadable(url: str) -> bool:
-    """Back-compat wrapper: True only when the video can actually be fetched.
-
-    Infrastructure failures count as False here; callers that need to tell
-    them apart must use :func:`_check_availability`.
-    """
-    try:
-        return bool(_check_availability(url))
-    except CandidateProbeError:
-        return False
-
-
 def _check_availability(url: str) -> Availability:
     """Can this actually be fetched, or does it only *appear* in search?
 
@@ -306,7 +293,6 @@ def _check_availability(url: str) -> Availability:
     cause, because a probing failure says nothing about whether the song
     exists (BE-001).
     """
-    import yt_dlp
 
     opts = {
         'quiet': True, 'no_warnings': True, 'skip_download': True,

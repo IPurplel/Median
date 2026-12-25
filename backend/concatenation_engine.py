@@ -3,7 +3,6 @@ import asyncio
 import functools
 import hashlib
 import math
-import tempfile
 import threading
 from pathlib import Path
 from typing import List, Dict, Optional, Callable
@@ -11,7 +10,7 @@ from backend.utils.ffmpeg_handler import (
     run_ffmpeg, get_media_duration, validate_media_file, get_video_dimensions,
     get_stream_signature, get_media_info, aac_tuning,
 )
-from backend.ffmpeg_chapters_handler import add_chapters_to_file, generate_ffmpeg_metadata
+from backend.ffmpeg_chapters_handler import add_chapters_to_file
 from backend.image_processor import COVER_CACHE_DIR, process_cover_image
 from backend.config import settings
 from backend.logger import app_logger

@@ -311,7 +311,7 @@ function renderMeta(meta) {
           <rect width="48" height="48" rx="8" fill="var(--bg-4)"/>
           <path d="M20 14v20l14-10L20 14z" fill="var(--accent)" opacity="0.7"/>
         </svg>`;
-        z.insertBefore(ph, thumbEl);
+        thumbEl.before(ph);
       }
     };
     img.src = proxyUrl;
@@ -1770,6 +1770,8 @@ async function loadBackup() {
     el.innerHTML = `
       <div class="backup-actions">
         <button class="btn-secondary" onclick="createBackup()">+ Create Backup</button>
+        <button class="btn-secondary" onclick="this.nextElementSibling.click()">Add a saved backup</button>
+        <input type="file" accept=".zip" class="hidden" onchange="uploadBackup(this)">
       </div>
       <div class="backup-list" id="backup-list">
         ${!backups.length
@@ -1781,6 +1783,7 @@ async function loadBackup() {
                 <div class="backup-meta">${b.file_count} files · ${fmtSize(b.size)} · ${fmtDate(b.created_at)}</div>
               </div>
               <div class="backup-actions-row">
+                <button class="dl-btn" onclick="restoreBackup('${b.id}')">Restore</button>
                 <a href="/api/backup/${b.id}/download" class="dl-btn" download>⬇</a>
                 <button class="dl-btn danger" onclick="deleteBackup('${b.id}')">✕</button>
               </div>
@@ -1804,6 +1807,32 @@ async function createBackup() {
   }
 }
 
+async function uploadBackup(input) {
+  const file = input.files[0];
+  if (!file) return;
+  toast('Adding the backup…', 'info');
+  try {
+    const res = await authFetch('/api/backup/upload', { method: 'POST', body: file });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(errorText(data.detail) || `HTTP ${res.status}`);
+    toast('Backup added. Press Restore to use it', 'success');
+  } catch (err) {
+    toast('Backup not added: ' + err.message, 'error');
+  }
+  loadBackup();
+}
+
+async function restoreBackup(id) {
+  if (!confirm('Bring back the files, history and followed artists of this backup? Nothing you have now is replaced or deleted.')) return;
+  toast('Restoring…', 'info');
+  try {
+    const r = await api('POST', `/api/backup/${id}/restore`);
+    toast(`Restored: ${r.downloads} downloads, ${r.history} history entries, ${r.follows} followed artists`, 'success');
+  } catch (err) {
+    toast('Restore failed: ' + err.message, 'error');
+  }
+}
+
 async function deleteBackup(id) {
   if (!confirm('Delete this backup?')) return;
   await api('DELETE', `/api/backup/${id}`);
@@ -1812,6 +1841,8 @@ async function deleteBackup(id) {
 }
 
 window.createBackup = createBackup;
+window.uploadBackup = uploadBackup;
+window.restoreBackup = restoreBackup;
 window.deleteBackup = deleteBackup;
 
 // ── PLATFORM STATUS (header dots) ────────────────────────────────────────────

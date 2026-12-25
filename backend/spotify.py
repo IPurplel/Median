@@ -78,10 +78,6 @@ def parse_spotify_url(url: str) -> Optional[Tuple[str, str]]:
     return None
 
 
-def is_spotify_url(url: str) -> bool:
-    return parse_spotify_url(url) is not None
-
-
 def canonical_url(kind: str, spotify_id: str) -> str:
     return f'https://open.spotify.com/{kind}/{spotify_id}'
 

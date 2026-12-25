@@ -7,7 +7,6 @@ release. Uses a temporary SQLite database — no network, no yt-dlp. Run with:
     py -3 -m pytest backend/tests/test_batch_zip.py
 """
 import io
-import sqlite3
 import uuid
 import zipfile
 

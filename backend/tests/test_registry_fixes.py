@@ -1,4 +1,4 @@
-"""Regression tests for the bugs in BUG_REGISTRY.md.
+"""Regression tests for the bugs in docs/BUG_REGISTRY.md.
 
 Each test names the registry ID it guards. Nothing here touches the network
 or needs ffmpeg — yt-dlp and ffmpeg are stubbed at their call sites. Run with:
@@ -831,7 +831,7 @@ def test_full_backup_skips_cover_cache_and_temp_dirs(tmp_path, monkeypatch):
 
     result = asyncio.run(backup_manager.create_backup())
     with zipfile.ZipFile(result['path']) as zf:
-        assert zf.namelist() == ['A - B/01 - Song.mp3']
+        assert zf.namelist() == [backup_manager.DATABASE_IN_ZIP, 'A - B/01 - Song.mp3']
 
 
 # BE-028: output names are claimed atomically
