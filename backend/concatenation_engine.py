@@ -33,14 +33,11 @@ def _vp9_encoder() -> str:
         return 'libvpx-vp9'
 
 
-def _merge_video_codecs(output_format: str, *, reencoded: bool) -> List[str]:
+def _merge_video_codecs(output_format: str) -> List[str]:
     """Container-appropriate codec args for a video merge (BE-006).
 
     WebM can only carry VP8/VP9 video and Vorbis/Opus audio — muxing
-    H.264/AAC into a `.webm` fails or yields a file players reject. MP4 and
-    MKV keep their historical argument lists exactly: ``reencoded`` marks the
-    crossfade path, which has always set ``-crf``/``-b:a`` itself, while the
-    hard-cut path never did.
+    H.264/AAC into a `.webm` fails or yields a file players reject.
     """
     fmt = (output_format or 'mp4').lower().lstrip('.')
     if fmt == 'webm':
@@ -53,13 +50,9 @@ def _merge_video_codecs(output_format: str, *, reencoded: bool) -> List[str]:
             '-deadline', 'realtime', '-cpu-used', '8', '-row-mt', '1',
             '-c:a', 'libopus', '-b:a', settings.AUDIO_BITRATE_DEFAULT,
         ]
-    args = ['-c:v', settings.VIDEO_CODEC_H264, '-preset', settings.VIDEO_PRESET]
-    if reencoded:
-        args += ['-crf', str(settings.VIDEO_CRF)]
-    args += ['-c:a', settings.AUDIO_CODEC_AAC]
-    if reencoded:
-        args += ['-b:a', settings.AUDIO_BITRATE_DEFAULT]
-    return args
+    return ['-c:v', settings.VIDEO_CODEC_H264, '-preset', settings.VIDEO_PRESET,
+            '-crf', str(settings.VIDEO_CRF),
+            '-c:a', settings.AUDIO_CODEC_AAC, '-b:a', settings.AUDIO_BITRATE_DEFAULT]
 
 
 # Containers and the codecs each can take as a straight stream copy. MKV takes
@@ -200,11 +193,7 @@ def _build_xfade_filter(durations, crossfade_duration, transition, width, height
     parts = []
     for i in range(n):
         if scale_pad:
-            chain = (
-                f"scale={width}:{height}:force_original_aspect_ratio=decrease,"
-                f"pad={width}:{height}:(ow-iw)/2:(oh-ih)/2,"
-                f"setsar=1,fps={fps},format=yuv420p"
-            )
+            chain = f"{_fit(width, height)},fps={fps},format=yuv420p"
         else:
             chain = f"setsar=1,fps={fps},format=yuv420p"
         parts.append(f"[{i}:v]{chain}[v{i}]")
@@ -221,6 +210,19 @@ def _build_xfade_filter(durations, crossfade_duration, transition, width, height
         )
         prev = label
     return ";".join(parts), "vout"
+
+
+def _fit(width, height) -> str:
+    """Filter that shows a clip whole on a width x height canvas, bars around it."""
+    return (f"scale={width}:{height}:force_original_aspect_ratio=decrease,"
+            f"pad={width}:{height}:(ow-iw)/2:(oh-ih)/2,setsar=1")
+
+
+def _canvas(dims) -> tuple:
+    """The size of the largest clip, so that nothing is enlarged past it."""
+    width, height = max((d for d in dims if d), key=lambda d: d[0] * d[1],
+                        default=(1920, 1080))
+    return width - width % 2, height - height % 2
 
 
 def _safe_remove(path):
@@ -485,8 +487,8 @@ async def _run_crossfade_video(loop, input_files, output_path, crossfade_duratio
     filter_complex so the two stay locked in sync (both shorten by D per join).
 
     Resolution rule: if every clip already shares the exact same resolution, keep
-    it as the canvas and skip scale/pad; otherwise normalise all clips onto a fixed
-    1080p canvas with aspect-preserving letterbox/pillarbox."""
+    it as the canvas and skip scale/pad; otherwise fit all clips onto the largest
+    one's size with aspect-preserving letterbox/pillarbox."""
     durations = _collect_durations(input_files)
     dims = [get_video_dimensions(f) for f in input_files]
 
@@ -495,8 +497,7 @@ async def _run_crossfade_video(loop, input_files, output_path, crossfade_duratio
         scale_pad = False
         app_logger.info(f"Video crossfade: uniform {width}x{height}, native canvas")
     else:
-        width = settings.CROSSFADE_FALLBACK_WIDTH
-        height = settings.CROSSFADE_FALLBACK_HEIGHT
+        width, height = _canvas(dims)
         scale_pad = True
         app_logger.info(f"Video crossfade: mixed resolutions {dims} — normalising to {width}x{height}")
 
@@ -517,7 +518,7 @@ async def _run_crossfade_video(loop, input_files, output_path, crossfade_duratio
         '-filter_complex', filter_complex,
         '-map', f'[{vout}]', '-map', f'[{aout}]',
         '-map_chapters', '-1',
-        *_merge_video_codecs(output_format, reencoded=True),
+        *_merge_video_codecs(output_format),
         '-pix_fmt', 'yuv420p',
         '-y', output_path,
     ]
@@ -620,6 +621,10 @@ async def concatenate_video(
                 ),
             )
 
+        # The tracks carry their cover as a second picture, and left to choose,
+        # ffmpeg takes the larger one: a still instead of a 720p video.
+        streams = ['-map', '0:v:0', '-map', '0:a:0?']
+
         signatures, reencode_timeout = await loop.run_in_executor(None, _probe)
 
         def _concat(codec_args, timeout):
@@ -638,7 +643,7 @@ async def concatenate_video(
             # Identical inputs join without re-encoding: seconds instead of
             # a full encode, and no generational quality loss (BE-022).
             code, _, stderr = await loop.run_in_executor(
-                None, _concat, ['-map', '0:v:0', '-map', '0:a:0?', '-c', 'copy'],
+                None, _concat, [*streams, '-c', 'copy'],
                 settings.CONCAT_VIDEO_TIMEOUT,
             )
             if code != 0:
@@ -648,8 +653,11 @@ async def concatenate_video(
         if code != 0:
             # Container-appropriate codecs: the old unconditional H.264/AAC
             # broke WebM merges (BE-006).
+            width, height = _canvas([get_video_dimensions(f) for f in input_files])
             code, _, stderr = await loop.run_in_executor(
-                None, _concat, _merge_video_codecs(output_format, reencoded=False),
+                None, _concat,
+                [*streams, '-vf', f'{_fit(width, height)},format=yuv420p',
+                 *_merge_video_codecs(output_format)],
                 reencode_timeout,
             )
 

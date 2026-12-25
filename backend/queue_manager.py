@@ -544,8 +544,8 @@ async def _run_download(download_id: str, download_params: dict):
     async def progress_callback(pct: float, message: str = '', warning: str = None,
                                 speed: str = None, eta: str = None):
         state = download_states[download_id]
-        if warning:
-            state.setdefault('warnings', []).append(warning)
+        if warning and warning not in state.setdefault('warnings', []):
+            state['warnings'].append(warning)
         if pct is None or state['status'] != 'downloading':
             return
         state['progress'] = pct

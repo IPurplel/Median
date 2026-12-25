@@ -134,8 +134,6 @@ class Settings(BaseSettings):
     CROSSFADE_CURVE: str = "qsin"            # constant-power crossfade curve
     CROSSFADE_VIDEO_TRANSITION: str = "fade"  # xfade transition (smooth dissolve)
     CROSSFADE_VIDEO_FPS: int = 30            # common fps for xfade inputs
-    CROSSFADE_FALLBACK_WIDTH: int = 1920     # canvas when clip resolutions differ
-    CROSSFADE_FALLBACK_HEIGHT: int = 1080
     CROSSFADE_NORMALIZE_SAMPLE_RATE: int = 44100
     CROSSFADE_MAX_TRACKS: int = 50           # above this, fall back to hard-cut concat
 

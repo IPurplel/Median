@@ -127,17 +127,17 @@ def test_ads_are_cut_out_and_chapters_move_with_them(site, tmp_path, segments, k
 
 
 def test_the_cut_starts_and_ends_where_it_was_marked(tmp_path):
-    """Two seconds of silence are marked; every bit of them has to go."""
+    """What is marked is silent, and every bit of it has to go, up to the very end."""
     source, target = tmp_path / 'a.webm', tmp_path / 'b.webm'
-    _ffmpeg('-f', 'lavfi', '-i', "aevalsrc='sin(440*2*PI*t)*(gte(t,2)-between(t,9.3,14.7))':d=20",
+    _ffmpeg('-f', 'lavfi', '-i', "aevalsrc='sin(440*2*PI*t)*(gte(t,2)-between(t,9.3,14.7)-gte(t,19))':d=19.7",
             '-c:a', 'libopus', str(source))
-    cut_out(str(source), str(target), [(0, 2), (9.3, 14.7)])
+    cut_out(str(source), str(target), [(0, 2), (9.3, 14.7), (19, 19.2)])
     heard = subprocess.run(['ffmpeg', '-i', str(target), '-af', 'silencedetect=n=-30dB:d=0.05',
                             '-f', 'null', '-'], capture_output=True, text=True, check=True).stderr
     assert 'silence_start' not in heard
     length = float(subprocess.run(['ffprobe', '-v', 'error', '-show_entries', 'format=duration',
                                    '-of', 'csv=p=0', str(target)], capture_output=True, text=True).stdout)
-    assert abs(length - 12.6) < 0.1
+    assert abs(length - 11.6) < 0.1
 
 
 def test_nothing_is_cut_unless_asked_or_when_the_service_is_down(site, tmp_path, segments):
