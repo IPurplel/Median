@@ -60,7 +60,7 @@ Works with **YouTube**, **SoundCloud**, **Bandcamp** and **Spotify**\*, and runs
 | ⚠️ **Nothing in silence** | Skipped songs, fallbacks and limits are written under the download |
 | ⭐ **Follow artists** | Tells you about new albums of the Bandcamp artists you follow, and downloads them if you switch that on |
 | 🔄 **Update button** | Says when a new version of Median is out and installs it with one press. [It needs one command first](#-the-update-button) |
-| 🧹 **Cleanup** | Files are deleted after 90 to 180 minutes unless you press **Keep**. **Clean now** frees the space at once, and Median warns before the disk is full |
+| 🧹 **Cleanup** | Files are deleted after 90 to 180 minutes unless you press **Keep**. **Clean now**, beside the free space, deletes everything downloads left behind at once, and Median warns before the disk is full |
 | 💾 **Backup and restore** | Your files, history and followed artists in one ZIP. Restoring only adds what is missing, on this server or another one |
 | 📊 **History and statistics** | Everything you downloaded, by site and by artist |
 | 🔔 **Notifications** | When a download finishes. Browsers only allow this on `localhost` or HTTPS, so not on an address like `http://192.168.1.10:8080` |
@@ -337,7 +337,7 @@ The full API is served at `/api/`. Key endpoints:
 | `DELETE` | `/api/follows/{id}` | Stop following |
 | `POST` | `/api/download/{id}/keep` | Mark a file to skip auto-cleanup |
 | `GET` | `/api/cleanup/preview` | How many files and how much space a manual cleanup would free |
-| `POST` | `/api/cleanup/now` | Delete every finished download immediately (skips anything still downloading) · `?include_orphans=true` also removes files Median has no record of |
+| `POST` | `/api/cleanup/now` | Delete every finished download and the saved cover pictures immediately (skips anything still downloading) · `?include_orphans=true` also removes files Median has no record of |
 | `DELETE` | `/api/download/{id}` | Cancel a running download |
 | `GET` | `/api/download/{id}/file` | Download the finished result: one file as it is, or a ZIP when there's more than one. Supports ranges |
 | `GET` | `/api/download/{id}/chapters` | Chapter list of a merged file with YouTube-ready timestamps |

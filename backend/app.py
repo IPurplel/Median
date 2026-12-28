@@ -1012,16 +1012,20 @@ def _purgeable_rows(db) -> list:
 
     rows = db.execute(
         "SELECT id, file_path, file_size, title, album FROM downloads "
-        "WHERE file_path IS NOT NULL AND file_path != ''"
+        "WHERE file_path IS NOT NULL AND file_path != '' "
+        "ORDER BY status = 'cleaned', created_at DESC"
     ).fetchall()
 
-    out = []
+    # A song downloaded again after a cleanup takes the old file's name, so two
+    # rows can point at one file. It counts once, for the row that is current.
+    out, seen = [], set()
     for row in rows:
         if row['id'] in active_downloads:
             continue
         path = Path(row['file_path'])
-        if not _within_upload_folder(path) or not path.exists():
+        if path in seen or not _within_upload_folder(path) or not path.exists():
             continue
+        seen.add(path)
         out.append(row)
     return out
 
@@ -1078,6 +1082,18 @@ def _orphan_entries() -> list:
     return orphans
 
 
+def _cached_covers() -> list:
+    """Covers Median rendered for earlier previews and videos. It makes them
+    again when they are needed, so nothing is lost by deleting them."""
+    from backend.image_processor import COVER_CACHE_DIR
+
+    folder = Path(settings.UPLOAD_FOLDER) / COVER_CACHE_DIR.name
+    if not folder.is_dir():
+        return []
+    # A '.part.' file is a cover being rendered at this moment
+    return [f for f in folder.iterdir() if f.is_file() and '.part.' not in f.name]
+
+
 def _measure_cleanup() -> dict:
     """What a purge would free, without touching anything."""
     from backend.queue_manager import active_downloads
@@ -1093,6 +1109,12 @@ def _measure_cleanup() -> dict:
     orphans = _orphan_entries()
     orphan_bytes = sum(_path_size(p) for p in orphans)
 
+    covers = _cached_covers()
+    cover_bytes = sum(_path_size(p) for p in covers)
+
+    # What one press frees: strays and covers stay while something downloads
+    everything = total + (0 if active_downloads else orphan_bytes + cover_bytes)
+
     return {
         'items': len(rows),
         'bytes': total,
@@ -1101,6 +1123,11 @@ def _measure_cleanup() -> dict:
         'orphan_bytes': orphan_bytes,
         'orphan_size': format_file_size(orphan_bytes),
         'orphan_names': sorted(p.name for p in orphans)[:10],
+        'covers': len(covers),
+        'cover_bytes': cover_bytes,
+        'cover_size': format_file_size(cover_bytes),
+        'total_bytes': everything,
+        'total_size': format_file_size(everything),
         'active_downloads': len(active_downloads),
     }
 
@@ -1144,6 +1171,15 @@ def _run_cleanup(include_orphans: bool = False) -> dict:
                 orphans_removed += 1
                 freed += size
 
+    # A running download may be reading its cover from here, so only when idle.
+    covers_removed = 0
+    if not active_downloads:
+        for cover in _cached_covers():
+            size = _path_size(cover)
+            if _delete_download_path(str(cover)):
+                covers_removed += 1
+                freed += size
+
     # Sweep yt-dlp's leftovers too. With nothing running, everything temporary
     # is orphaned by definition and can go regardless of age; otherwise fall
     # back to the age-based sweep so an in-flight download keeps its .part.
@@ -1152,6 +1188,7 @@ def _run_cleanup(include_orphans: bool = False) -> dict:
     return {
         'removed': removed,
         'orphans_removed': orphans_removed,
+        'covers_removed': covers_removed,
         'partials_removed': partials,
         'freed_bytes': freed,
         'freed': format_file_size(freed),
@@ -1172,6 +1209,8 @@ async def cleanup_now(request: Request, include_orphans: bool = Query(False)):
     """Delete every finished download immediately, without waiting for the
     retention window — for when the disk fills up before cleanup is due.
 
+    The covers Median keeps ready go too, unless something is downloading.
+
     `include_orphans` additionally removes files in the download folder that
     Median has no record of. Off by default: those are unrecognised, so
     deleting them is the user's explicit call, and it is ignored entirely
@@ -1187,7 +1226,8 @@ async def cleanup_now(request: Request, include_orphans: bool = Query(False)):
     result = await loop.run_in_executor(None, _run_cleanup, include_orphans)
     app_logger.info(
         f"Manual cleanup: removed {result['removed']} download(s), "
-        f"{result['orphans_removed']} unrecognised file(s) and "
+        f"{result['orphans_removed']} unrecognised file(s), "
+        f"{result['covers_removed']} cached cover(s) and "
         f"{result['partials_removed']} leftover(s), freed {result['freed']}"
     )
     return result

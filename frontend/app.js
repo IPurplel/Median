@@ -1875,57 +1875,51 @@ async function showBuildInfo() {
 }
 
 // ── CLEAN NOW ─────────────────────────────────────────────────────────────────
-// Escape hatch for a full disk: deletes every finished download immediately
-// instead of waiting out the retention window. Asks first, with real numbers,
-// because this destroys files the user may not have collected yet.
-$('#btn-cleanup')?.addEventListener('click', async () => {
-  const btn = $('#btn-cleanup');
-  if (btn.disabled) return;
-  btn.disabled = true;
+// Deletes everything downloads left on the server, at once instead of after the
+// retention window. Asks first and lists what goes, because this destroys files
+// the user may not have collected yet.
+const countOf = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
+
+function cleanupQuestion(p) {
+  const running = p.active_downloads;
+  const parts = [];
+  if (p.items) {
+    parts.push(`• ${countOf(p.items, 'finished download')} (${p.size}), including files marked Keep `
+      + "and discography ZIPs you haven't collected");
+  }
+  if (p.orphans && !running) {
+    const names = p.orphan_names.map((n) => `     ${n}`);
+    if (p.orphans > names.length) names.push(`     …and ${p.orphans - names.length} more`);
+    parts.push(`• ${countOf(p.orphans, 'file or folder', 'files and folders')} Median has no record of `
+      + `(${p.orphan_size}):\n${names.join('\n')}`);
+  }
+  if (p.covers && !running) {
+    parts.push(`• ${countOf(p.covers, 'saved cover picture')} (${p.cover_size}), made again when needed`);
+  }
+  return `Delete this from the server and free ${p.total_size}?\n\n${parts.join('\n')}\n\n`
+    + "This can't be undone. History, statistics, followed artists and backups stay."
+    + (running ? `\n\n${countOf(running, 'download')} still running will be left alone.` : '');
+}
+
+async function cleanNow() {
+  const buttons = [$('#btn-cleanup'), $('#disk-clean')];
+  if (buttons.some((b) => b.disabled)) return;
+  buttons.forEach((b) => { b.disabled = true; });
 
   try {
     const p = await api('GET', '/api/cleanup/preview');
-    if (!p.items && !p.orphans) {
-      toast('Nothing to clean — the download folder is already empty', 'info');
+    const idle = !p.active_downloads;
+    if (!p.items && !(idle && (p.orphans || p.covers))) {
+      toast(idle ? 'Nothing to clean. No downloads are left on the server'
+        : 'Nothing to clean while a download is running', 'info');
       return;
     }
+    if (!confirm(cleanupQuestion(p))) return;
 
-    const activeNote = p.active_downloads
-      ? `\n\n${p.active_downloads} download(s) still running will be left alone.`
-      : '';
-
-    if (p.items) {
-      const ok = confirm(
-        `Delete ${p.items} finished download(s) from the server and free ${p.size}?` +
-        `\n\nAnything you haven't downloaded yet will be gone, including files ` +
-        `marked Keep and discography zips you haven't collected.${activeNote}`
-      );
-      if (!ok) return;
-    }
-
-    // Unrecognised files are asked about separately — Median has no record of
-    // them, so it can't tell the user what they are beyond the filename.
-    let includeOrphans = false;
-    if (p.orphans && !p.active_downloads) {
-      const names = p.orphan_names.map(n => `  • ${n}`).join('\n');
-      const more = p.orphans > p.orphan_names.length
-        ? `\n  …and ${p.orphans - p.orphan_names.length} more`
-        : '';
-      includeOrphans = confirm(
-        `Median also found ${p.orphans} file(s) in the download folder ` +
-        `it has no record of (${p.orphan_size}):\n\n${names}${more}\n\n` +
-        `These are usually leftovers from an older install or a reset. ` +
-        `Delete them too?`
-      );
-    }
-
-    const r = await api(
-      'POST', `/api/cleanup/now?include_orphans=${includeOrphans}`
-    );
-    const extra = r.orphans_removed
-      ? `, ${r.orphans_removed} unrecognised file(s)` : '';
-    loadServerStatus();
-    toast(`Freed ${r.freed} — removed ${r.removed} download(s)${extra}`, 'success', 6000);
+    // Only what the question listed: strays that weren't shown stay.
+    const strays = idle && p.orphans > 0;
+    const r = await api('POST', `/api/cleanup/now?include_orphans=${strays}`);
+    toast(`Cleaned. ${r.freed} freed`, 'success', 6000);
 
     // Reflect the emptied server in whatever panels are open
     if ($('#queue-body')?.classList.contains('open')) renderQueue();
@@ -1934,9 +1928,13 @@ $('#btn-cleanup')?.addEventListener('click', async () => {
   } catch (err) {
     toast('Cleanup failed: ' + err.message, 'error');
   } finally {
-    btn.disabled = false;
+    buttons.forEach((b) => { b.disabled = false; });
+    loadServerStatus();
   }
-});
+}
+$('#btn-cleanup').addEventListener('click', cleanNow);
+$('#disk-clean').addEventListener('click', cleanNow);
+
 $('#modal-close').addEventListener('click', () => $('#help-modal').classList.add('hidden'));
 $('#help-modal').addEventListener('click', e => {
   if (e.target === e.currentTarget) e.currentTarget.classList.add('hidden');

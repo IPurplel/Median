@@ -57,7 +57,7 @@
       </nav>
 
       <div class="header-actions">
-        <button class="nav-btn" id="btn-cleanup" title="Free up space now">
+        <button class="nav-btn" id="btn-cleanup" title="Clean now">
           <svg viewBox="0 0 20 20" fill="currentColor"><path fill-rule="evenodd" d="M9 2a1 1 0 00-.894.553L7.382 4H4a1 1 0 000 2v10a2 2 0 002 2h8a2 2 0 002-2V6a1 1 0 100-2h-3.382l-.724-1.447A1 1 0 0011 2H9zM7 8a1 1 0 012 0v6a1 1 0 11-2 0V8zm5-1a1 1 0 00-1 1v6a1 1 0 102 0V8a1 1 0 00-1-1z" clip-rule="evenodd"/></svg>
         </button>
         <button class="nav-btn" id="btn-notify" title="Notify me when a download finishes" aria-pressed="false">
@@ -396,10 +396,10 @@
         <div class="disk-row">
           <span id="disk-text"></span>
           <div class="disk-bar" aria-hidden="true"><i id="disk-fill"></i></div>
+          <button type="button" class="dl-btn" id="disk-clean" title="Delete everything downloads left on the server">Clean now</button>
         </div>
         <div class="before-note hidden" id="disk-warning" role="status">
           <span>The server is almost out of space. Downloads can fail when it is full.</span>
-          <button type="button" class="dl-btn" id="disk-clean">Free up space</button>
         </div>
         <div class="before-note hidden" id="ytdlp-note" role="status">
           <span id="ytdlp-text"></span>
@@ -571,7 +571,7 @@
           <div class="step-num">10</div>
           <div class="step-content">
             <strong>Out of space? Clean now</strong>
-            <p>The 🗑 button in the top-right corner (next to this help button) deletes every finished download from the server straight away, instead of waiting for auto-cleanup. Use it when you've downloaded more than the container has room for. It tells you how many files and how much space it will free and asks you to confirm first, because <strong>this is not reversible</strong> — anything you haven't saved to your own machine is gone, including files you marked <em>Keep</em> and discography zips you never collected. Downloads still in progress are never touched, so it's safe to press while something is running. If Median also spots files in the download folder it has no record of — leftovers from an older install or a database reset — it lists them by name and asks separately whether to delete those too, so you can clear the first lot and keep the strays if you're unsure.</p>
+            <p><em>Clean now</em>, beside the free space on the main page (or the 🗑 button at the top), deletes everything downloads left on the server straight away, instead of waiting for auto-cleanup. The button shows how much it would free. It lists what will go and asks you to confirm first, because <strong>this is not reversible</strong> — anything you haven't saved to your own machine is gone, including files you marked <em>Keep</em> and discography zips you never collected. It also clears files in the download folder that Median has no record of, which it lists by name, and the cover pictures it keeps ready, which it makes again when needed. Your history, statistics, followed artists and backups stay. Downloads still in progress are never touched: while one is running, only finished downloads are deleted.</p>
           </div>
         </div>
         <div class="help-step">

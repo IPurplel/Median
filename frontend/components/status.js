@@ -26,9 +26,17 @@ async function loadServerStatus() {
   $('#ytdlp-text').innerHTML = `yt-dlp ${escHtml(update)} is out and this server has ${escHtml(h.yt_dlp_version)}. `
     + 'Update if downloads start failing: <code>docker compose build --no-cache median &amp;&amp; docker compose up -d</code>';
   updateOutput();
+  showCleanable();
 }
 
-$('#disk-clean').addEventListener('click', () => $('#btn-cleanup').click());
+/* The size on the button is what one press would free. */
+async function showCleanable() {
+  let p;
+  try { p = await api('GET', '/api/cleanup/preview'); } catch (_) { return; }
+  $('#disk-clean').classList.toggle('has-leftovers', p.total_bytes > 0);
+  $('#disk-clean').textContent = p.total_bytes ? `Clean now · ${p.total_size}` : 'Clean now';
+}
+
 $('#ytdlp-dismiss').addEventListener('click', () => {
   storageSet('median_ytdlp_hidden', $('#ytdlp-note').dataset.version);
   $('#ytdlp-note').classList.add('hidden');

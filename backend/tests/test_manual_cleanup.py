@@ -84,6 +84,20 @@ def test_preview_reports_what_would_be_freed(client, env):
     assert p['active_downloads'] == 0
 
 
+def test_a_song_downloaded_again_is_counted_once(client, env):
+    # The cleaned row keeps its path, and the new file takes the same name
+    old, _ = env['add']("Again", status='cleaned', size=100)
+    new, path = env['add']("Again", size=100)
+
+    p = client.get("/api/cleanup/preview").json()
+    assert (p['items'], p['bytes']) == (1, 100)
+
+    r = client.post("/api/cleanup/now").json()
+    assert (r['removed'], r['freed_bytes']) == (1, 100)
+    assert not path.exists()
+    assert env['status_of'](new) == 'cleaned'
+
+
 def test_preview_changes_nothing(client, env):
     _, path = env['add']("One")
     client.get("/api/cleanup/preview")
@@ -214,16 +228,60 @@ def test_tracked_files_are_not_counted_as_orphans(client, env):
     assert tracked.exists()
 
 
-def test_median_caches_are_left_alone(client, env):
+def _cached_cover(env, name="thumb.jpg", size=30):
     cache = env['downloads'] / ".cover_cache"
-    cache.mkdir()
-    (cache / "thumb.jpg").write_bytes(b"img")
+    cache.mkdir(exist_ok=True)
+    cover = cache / name
+    cover.write_bytes(b"x" * size)
+    return cover
+
+
+def test_saved_covers_are_cleaned_but_are_not_strays(client, env):
+    cover = _cached_cover(env)
 
     p = client.get("/api/cleanup/preview").json()
     assert p['orphans'] == 0
+    assert (p['covers'], p['cover_bytes'], p['total_bytes']) == (1, 30, 30)
 
-    client.post("/api/cleanup/now?include_orphans=true")
-    assert cache.exists()          # Median's own cache, not a stray download
+    r = client.post("/api/cleanup/now").json()
+    assert r['covers_removed'] == 1
+    assert r['freed_bytes'] == 30
+    assert not cover.exists()
+    assert cover.parent.exists()   # the folder stays for the next cover
+
+
+def test_saved_covers_stay_while_a_download_runs(client, env, monkeypatch):
+    from backend import queue_manager
+
+    # The running download may be encoding a video from one of them
+    monkeypatch.setattr(queue_manager, "active_downloads", {str(uuid.uuid4()): object()})
+    cover = _cached_cover(env)
+    env['add']("Done", size=100)
+
+    # The size on the button promises only what a press would really free
+    assert client.get("/api/cleanup/preview").json()['total_bytes'] == 100
+    r = client.post("/api/cleanup/now").json()
+    assert r['covers_removed'] == 0
+    assert r['freed_bytes'] == 100
+    assert cover.exists()
+
+
+def test_a_cover_being_rendered_is_left_alone(client, env):
+    part = _cached_cover(env, name="abc.part.jpg")
+    assert client.get("/api/cleanup/preview").json()['covers'] == 0
+    client.post("/api/cleanup/now")
+    assert part.exists()
+
+
+def test_the_total_is_what_a_full_clean_frees(client, env):
+    env['add']("One", size=100)
+    (env['downloads'] / "stray.mp3").write_bytes(b"x" * 50)
+    _cached_cover(env)
+
+    p = client.get("/api/cleanup/preview").json()
+    r = client.post("/api/cleanup/now?include_orphans=true").json()
+    assert p['total_bytes'] == r['freed_bytes'] == 180
+    assert client.get("/api/cleanup/preview").json()['total_bytes'] == 0
 
 
 def test_orphans_are_skipped_while_a_download_runs(client, env, monkeypatch):

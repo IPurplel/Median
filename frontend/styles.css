@@ -683,6 +683,9 @@ body {
 .disk-bar { flex: 1; height: 4px; border-radius: 2px; background: var(--bg-4); overflow: hidden; }
 .disk-bar i { display: block; height: 100%; background: var(--accent); }
 .is-low .disk-bar i { background: var(--yellow); }
+.disk-row .dl-btn { flex: none; white-space: nowrap; }
+.disk-row .has-leftovers { border-color: var(--accent); color: var(--accent); }
+.is-low .disk-row .has-leftovers { border-color: var(--yellow); color: var(--yellow); }
 .update-row { display: flex; align-items: center; justify-content: space-between; gap: 14px; font-size: 12px; color: var(--text-2); }
 .update-row.is-new { font-size: 13px; color: var(--text); padding: 10px 14px; border: 1px solid color-mix(in srgb, var(--accent) 45%, transparent); border-radius: var(--radius-sm); background: color-mix(in srgb, var(--accent) 10%, transparent); }
 .update-row .dl-btn { flex: none; white-space: nowrap; }
@@ -1949,6 +1952,9 @@ input[type="range"] { min-width: 0; accent-color: var(--accent); }
   .link-actions { grid-column: 1 / -1; }
   .link-actions .bitrate-select { flex: 1; width: auto; min-width: 0; }
   .before-note, .update-row.is-new { flex-wrap: wrap; }
+  /* The bar takes a line of its own, so the button's size always fits. */
+  .disk-row { flex-wrap: wrap; justify-content: space-between; gap: 10px; }
+  .disk-bar { order: 3; flex: 1 0 100%; }
   .before-note .dl-btn, .update-row .update-go { flex: 1 0 auto; }
   .dl-title { white-space: normal; overflow-wrap: anywhere; }
   .dl-actions .dl-btn { flex: 1 0 auto; }
