@@ -84,6 +84,30 @@ def read_tralbum(page: str) -> dict:
         return {}
 
 
+# Bandcamp's genres are written as addresses. These don't follow from theirs.
+_GENRE_NAMES = {'hip-hop-rap': 'Hip-Hop/Rap', 'r-b-soul': 'R&B/Soul', 'spoken-word': 'Spoken Word'}
+
+
+def bandcamp_genre(page: str) -> str:
+    """The genre the band chose on Bandcamp, or ''.
+
+    The tags of a release are free text in any order, so the first of them can
+    be anything. A label's page carries the label's genre, which says nothing
+    about the band.
+    """
+    found = re.search(r'<script type="application/ld\+json">(.*?)</script>', page or '', re.S)
+    try:
+        release = json.loads(found.group(1)) if found else {}
+        page_of, band = release.get('publisher') or {}, release.get('byArtist') or {}
+        where = re.search(r'/discover/([a-z0-9-]+)', page_of.get('genre') or '')
+        if not where or (page_of.get('name') or '').casefold() != (band.get('name') or '').casefold():
+            return ''
+    except (ValueError, AttributeError, TypeError):
+        return ''
+    slug = where.group(1)
+    return _GENRE_NAMES.get(slug) or slug.replace('-', ' ').title()
+
+
 def bandcamp_page(url: str, fetch) -> str:
     """A Bandcamp page as text: the one read earlier, or `fetch()`'s."""
     url = clean_url(url)
@@ -124,6 +148,7 @@ def songs_from_album(album_url: str, page: str) -> tuple:
             re.findall(r'<a\b[^>]*\bclass="tag"[^>]*>(.*?)</a>', page, re.S)]
     host = re.match(r'https?://([^/]+)', album_url).group(1)
     art = album.get('art_id')
+    genre = bandcamp_genre(page)
 
     songs = {}
     for song in album.get('trackinfo') or []:
@@ -147,7 +172,7 @@ def songs_from_album(album_url: str, page: str) -> tuple:
             'duration': float_or_none(song['duration']),
             'track_number': int_or_none(song.get('track_num')),
             'track_id': str_or_none(song.get('track_id') or song.get('id')),
-            'tags': tags,
+            'tags': tags, **({'genre': genre} if genre else {}),
             'formats': [{
                 'format_id': k, 'url': f'https:{v}' if v.startswith('//') else v,
                 'ext': k.split('-')[0], 'acodec': k.split('-')[0], 'vcodec': 'none',
@@ -236,6 +261,10 @@ def _remember_results(ie, key: str, downloading: bool):
             if key == 'Bandcamp' and known and known.get('artist') and known.get('track'):
                 known['track'] = song_name(known['track'], known['artist'])
                 known['title'] = f"{known['artist']} - {known['track']}"
+            if key in ('Bandcamp', 'BandcampAlbum') and isinstance(known, dict):
+                genre = bandcamp_genre(_pages.get(clean_url(url)))
+                if genre:
+                    known['genre'] = genre
             if not isinstance(known, dict) or (
                     is_list and not isinstance(known.get('entries'), list)):
                 return known   # a list read bit by bit can't be used twice

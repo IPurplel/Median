@@ -124,3 +124,4 @@ def test_a_cover_video_carries_the_band_of_its_song(tmp_path, monkeypatch):
     found = [_tags(f) for f in sorted(downloader.Path(done['file_path']).glob('*.mp4'))]
     assert [(t['artist'], t['title'], t['album_artist']) for t in found] == [
         ('Kommit', 'Hate Machine', 'CØL'), ('CØL', 'Overdose', 'CØL')]
+    assert [t['track'] for t in found] == ['1/2', '2/2']

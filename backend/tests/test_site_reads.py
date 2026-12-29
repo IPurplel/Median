@@ -1,4 +1,5 @@
 """One read of a Bandcamp album page serves the check, the download and the lyrics."""
+import asyncio
 import html
 import json
 
@@ -128,3 +129,38 @@ def test_only_the_chosen_free_file_is_asked_for(fmt, bitrate, want):
     got = [f for f in ('mp3-320', 'wav', 'falac', 'aac-hi', 'flac')
            if ie._download_json('https://x/statdownload/y', '1', f'Downloading {f} JSON')]
     assert got == [want] and asked == [f'Downloading {want} JSON'] * 2
+
+
+def _release(genre, band='Band', page_of='Band'):
+    about = {'@type': 'MusicAlbum', 'byArtist': {'name': band},
+             'publisher': {'name': page_of, 'genre': genre and f'https://bandcamp.com/discover/{genre}'}}
+    return f'<script type="application/ld+json">{json.dumps(about)}</script>'
+
+
+@pytest.mark.parametrize('page, expected', [
+    (_release('rock'), 'Rock'), (_release('hip-hop-rap'), 'Hip-Hop/Rap'),
+    (_release('r-b-soul'), 'R&B/Soul'), (_release('rock', band='BAND'), 'Rock'),
+    (_release('electronic', page_of='A Label'), ''), (_release(None), ''),
+    ('<script type="application/ld+json">[]</script>', ''),
+    ('<script type="application/ld+json">{oops</script>', ''), ('', ''), (None, ''),
+])
+def test_the_genre_a_band_chose(page, expected):
+    assert site_reads.bandcamp_genre(page) == expected
+
+
+@pytest.mark.parametrize('page_of, expected', [('Band', 'Rock'), ('A Label', 'black metal')])
+@pytest.mark.parametrize('url', [ALBUM, f'{SONG}2'])
+def test_the_chosen_genre_beats_the_first_tag(monkeypatch, url, page_of, expected):
+    """The first tag was "edm" on a rock band's album."""
+    from backend import metadata_handler
+    about = _release('rock', page_of=page_of)
+    monkeypatch.setattr(BandcampBaseIE, '_download_webpage',
+                        lambda self, url, *a, **k: about + _page([2] if '/track/' in url else [1, 2, 3]))
+    monkeypatch.setattr(metadata_handler.metadata_cache, 'set', lambda *a, **k: None)
+    site_reads.forget_reads()
+    try:
+        meta = asyncio.run(metadata_handler.extract_metadata(url, force_refresh=True))
+    finally:
+        site_reads.forget_reads()
+    assert (meta['genre'], meta['tags']) == (expected, ['black metal'])
+    assert meta.get('track_number') == (2 if '/track/' in url else None)

@@ -267,8 +267,8 @@ def _extract_genre(info: dict) -> str:
 
     - SoundCloud / some extractors: info['genre']
     - YouTube: no genre, use info['categories'][0] (e.g. 'Music')
-    - Bandcamp: no genre, use info['tags'][0] (user-added tags;
-      first is conventionally the primary genre)"""
+    - Bandcamp: the band's own genre (see site_reads.bandcamp_genre); without
+      one, info['tags'][0], the first of the tags the band wrote"""
     g = info.get('genre')
     if g:
         return g[0] if isinstance(g, list) and g else str(g)
@@ -371,7 +371,9 @@ def _parse_metadata_playlist(flat_info: dict, first_entry_info: dict | None, url
 
     year = _extract_year(flat_info) or (_extract_year(first_entry_info) if first_entry_info else '')
     genre = _extract_genre(flat_info) or (_extract_genre(first_entry_info) if first_entry_info else '')
-    tags = _extract_tags(flat_info) or (_extract_tags(first_entry_info) if first_entry_info else [])
+    # The songs' tags say more than an album's genre alone.
+    tags = _extract_tags((not flat_info.get('tags') and first_entry_info) or flat_info) \
+        or _extract_tags(flat_info)
     release_date = _extract_release_date(flat_info) or (
         _extract_release_date(first_entry_info) if first_entry_info else ''
     )
@@ -412,6 +414,7 @@ def _parse_metadata_single(info: dict, url: str) -> dict:
             info.get('creator') or ''
         ),
         'album': info.get('album') or '',
+        'track_number': int(info.get('track_number') or 0),
         'genre': _extract_genre(info),
         'year': _extract_year(info),
         'tags': _extract_tags(info),

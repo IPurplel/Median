@@ -47,7 +47,7 @@ Works with **YouTube**, **SoundCloud**, **Bandcamp** and **Spotify**\*, and runs
 
 | | |
 |---|---|
-| 🏷️ **Tags and cover** | Title, artist, album, year, genre, track number and cover inside the file. WebM can't hold a cover, so WebM albums get it as a picture beside the songs |
+| 🏷️ **Tags and cover** | Title, artist, album, year, genre, track number and cover inside the file. On Bandcamp the genre is the one the band chose, not its first tag. WebM can't hold a cover, so WebM albums get it as a picture beside the songs |
 | 📝 **Lyrics** | Bandcamp lyrics go into the tags. Cover videos also get lyrics you can switch on in your player, when [LRCLIB](https://lrclib.net) has them with timing |
 | 📑 **Description** | An optional `description.md` with the tracklist, lyrics, links, release date and credits. Merged albums have their chapters ready to copy for YouTube |
 | 📥 **Simple files** | One file comes as it is, and more than one as a ZIP. An interrupted download can go on where it stopped, except the ZIP of a whole discography |
@@ -72,7 +72,7 @@ Works with **YouTube**, **SoundCloud**, **Bandcamp** and **Spotify**\*, and runs
 
 ## 🚀 Quick start
 
-You only need Docker with Docker Compose.
+You only need Docker with Docker Compose, and 10 GB of disk. If Median gets a virtual machine or container of its own, make its disk 10 GB, and larger if you download long albums or videos: files stay until they are cleaned up.
 
 ```bash
 git clone https://github.com/IPurplel/Median.git

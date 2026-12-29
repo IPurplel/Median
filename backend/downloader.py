@@ -1508,6 +1508,10 @@ async def download_playlist(
                 # video is written beside it and moved over at the end.
                 rendering = album_folder / f'_render_{i:03d}.{ext}'
                 meta = _album_meta(metadata, track_title, song_artist, album=album)
+                place = {
+                    'track': int(number) if number.isdigit() else 0,
+                    'track_total': int(metadata.get('album_track_count') or track_count or 0),
+                }
                 async with slots:
                     _check_cancelled(download_id)
                     try:
@@ -1526,7 +1530,8 @@ async def download_playlist(
                         )
                         if ok:
                             await asyncio.get_running_loop().run_in_executor(
-                                None, _embed_mp4_cover, rendering, cover_path, meta)
+                                None, _embed_mp4_cover, rendering, cover_path,
+                                {**meta, **place})
                     except Exception as e:
                         app_logger.error(f"cover_audio merge failed for {audio_file.name}: {e}")
                         ok = False
