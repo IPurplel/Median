@@ -5,6 +5,7 @@ from pathlib import Path
 from typing import Optional
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.triggers.interval import IntervalTrigger
+from backend import artist_groups
 from backend.config import settings
 from backend.db_models import get_db
 from backend.utils.cache_manager import metadata_cache
@@ -179,7 +180,7 @@ async def release_stale_batches():
             # earliest albums are. Checking the live task map rather than the
             # stored status also frees batches left mid-flight by a restart,
             # whose rows stay 'downloading' forever and would never release.
-            if any(i in active_downloads for i in ids):
+            if any(i in active_downloads for i in ids) or artist_groups.keeps(batch_id):
                 continue
 
             db.execute(

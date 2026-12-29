@@ -501,6 +501,15 @@ async def _find_words(metadata: dict, timed: bool, stop: threading.Event) -> tup
     )
 
 
+DISK_IS_LOW = 'The disk is almost full. Save or delete finished downloads first.'
+
+
+def disk_is_low() -> bool:
+    """Too little room to start another album, with others still arriving."""
+    disk = shutil.disk_usage(settings.UPLOAD_FOLDER)
+    return disk.free < min(5 * 1024 ** 3, disk.total // 5)
+
+
 async def _run_download(download_id: str, download_params: dict):
     url = download_params['url']
     download_type = download_params['download_type']
@@ -569,6 +578,9 @@ async def _run_download(download_id: str, download_params: dict):
         app_logger.debug(f"[{download_id[:8]}] {pct:.0f}% - {message}")
 
     try:
+        # Many releases of an artist can follow each other with nobody looking.
+        if download_params.get('source') == 'discography' and disk_is_low():
+            raise RuntimeError(DISK_IS_LOW)
         update_download_status(download_id, 'downloading', progress=0)
         _remember_in_request(download_id, 'starts', download_params.get('starts', 0) + 1)
 

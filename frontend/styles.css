@@ -766,6 +766,7 @@ body {
 #artists-show { min-width: 120px; }
 .artists-line { display: flex; align-items: center; justify-content: space-between; gap: 14px; margin-top: 10px; }
 .artists-line .link-note { margin-top: 0; }
+.artists-links { display: flex; gap: 16px; flex: none; }
 
 .artists-tools { display: flex; gap: 10px; margin: 10px 0 12px; }
 .artists-tools .url-input { flex: 1; width: auto; min-width: 0; }
@@ -782,8 +783,10 @@ body {
   padding: 6px;
 }
 
-.artist-tile {
-  min-width: 0;
+.artist-tile { position: relative; min-width: 0; }
+.artist-open {
+  display: block;
+  width: 100%;
   padding: 6px;
   border: none;
   border-radius: var(--radius-sm);
@@ -793,8 +796,50 @@ body {
   text-align: left;
   cursor: pointer;
 }
-.artist-tile:hover { background: var(--bg-3); }
-.artist-tile:disabled { opacity: 0.5; cursor: progress; }
+.artist-open:hover, .is-picked .artist-open { background: var(--bg-3); }
+.artist-open:disabled { opacity: 0.5; cursor: progress; }
+
+/* The circle is small, the place to press isn't. */
+.artist-pick {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  padding: 0;
+  border: none;
+  background: none;
+  color: transparent;
+  cursor: pointer;
+}
+.artist-pick svg {
+  width: 24px;
+  height: 24px;
+  padding: 3px;
+  border: 2px solid #fff;
+  border-radius: 50%;
+  background: rgba(0, 0, 0, 0.45);
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.4);
+}
+.is-picked .artist-pick { color: var(--on-accent); }
+.is-picked .artist-pick svg { border-color: var(--accent); background: var(--accent); }
+.is-picked .artist-pic { outline: 3px solid var(--accent); outline-offset: -3px; }
+.is-picked .artist-pic img { opacity: 0.75; }
+
+.artists-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 14px;
+  margin-top: 12px;
+}
+#artists-picked { margin-inline-end: auto; font-size: 13px; font-weight: 600; }
+.artists-bar .bitrate-select { width: auto; }
+.artists-problems { margin: 8px 0 0; padding-left: 18px; font-size: 12px; color: var(--text-2); }
+.artists-run-actions { display: flex; gap: 8px; margin-top: 10px; }
+.artists-run-actions:not(:has(:not(.hidden))) { display: none; }
 
 .artist-pic {
   position: relative;

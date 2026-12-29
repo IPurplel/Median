@@ -23,6 +23,22 @@ function allowedTypes(platform) {
   return ['audio', 'video', 'cover_audio'];
 }
 
+const KINDS = [
+  ['audio', 'Audio', AUDIO_FORMATS],
+  ['video', 'Video', VIDEO_FORMATS],
+  ['cover_audio', 'Cover + Audio', VIDEO_FORMATS],
+];
+
+// The choices of a format list, limited to what the site can give. A value is
+// "type:format".
+function formatOptions(platform) {
+  const allowed = allowedTypes(platform);
+  return KINDS.filter(([type]) => allowed.includes(type)).map(([type, label, formats]) => `
+    <optgroup label="${label}">
+      ${formats.map((f) => `<option value="${type}:${f}">${formatLabel(f)}</option>`).join('')}
+    </optgroup>`).join('');
+}
+
 // Someone who chose a video still gets a video on a site that lacks that exact
 // kind. It never turns into audio.
 function typeForPlatform(type, platform) {

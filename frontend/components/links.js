@@ -9,12 +9,6 @@
   const byDownload = new Map();    // download id → row id
   let nextId = 1;
 
-  const KINDS = [
-    ['audio', 'Audio', AUDIO_FORMATS],
-    ['video', 'Video', VIDEO_FORMATS],
-    ['cover_audio', 'Cover + Audio', VIDEO_FORMATS],
-  ];
-
   const part = (row, name) => row.el.querySelector(`[data-part="${name}"]`);
 
   function renumber() {
@@ -151,12 +145,8 @@
 
     // Starts on the remembered choice, limited to what this site can give.
     row.choice = choiceFor(meta.platform);
-    const allowed = allowedTypes(meta.platform);
     const select = part(row, 'format');
-    select.innerHTML = KINDS.filter(([type]) => allowed.includes(type)).map(([type, label, fmts]) => `
-      <optgroup label="${label}">
-        ${fmts.map((f) => `<option value="${type}:${f}">${formatLabel(f)}</option>`).join('')}
-      </optgroup>`).join('');
+    select.innerHTML = formatOptions(meta.platform);
     select.value = `${row.choice.type}:${row.choice.format}`;
     select.classList.remove('hidden');
     part(row, 'pick').classList.toggle('hidden', !meta.is_playlist);

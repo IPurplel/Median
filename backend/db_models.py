@@ -124,6 +124,21 @@ def init_db():
             error TEXT
         );
 
+        -- Artists chosen together, waiting for their turn (see artist_groups.py)
+        CREATE TABLE IF NOT EXISTS artist_queue (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            run_id TEXT NOT NULL,
+            url TEXT NOT NULL,
+            name TEXT,
+            options TEXT,
+            state TEXT NOT NULL,
+            batch_id TEXT,
+            releases INTEGER DEFAULT 0,
+            refusals INTEGER DEFAULT 0,
+            note TEXT,
+            updated_at TIMESTAMP
+        );
+
         CREATE INDEX IF NOT EXISTS idx_downloads_status ON downloads(status);
         CREATE INDEX IF NOT EXISTS idx_downloads_created ON downloads(created_at);
         CREATE INDEX IF NOT EXISTS idx_history_completed ON history(completed_at);

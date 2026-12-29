@@ -1,4 +1,5 @@
-/* Your Bandcamp artists: who a Bandcamp account follows, each one press from the preview. */
+/* Your Bandcamp artists: who a Bandcamp account follows, each one press from the
+ * preview, or several ticked and downloaded one after another. */
 
 (function () {
   const header = $('[data-panel=artists]');
@@ -13,6 +14,9 @@
   const filterInput = $('#artists-filter');
   const sortSelect = $('#artists-sort');
   const list = $('#artists-list');
+  const allBtn = $('#artists-all');
+  const bar = $('#artists-bar');
+  const formatSelect = $('#artists-format');
 
   const USER_KEY = 'median_bandcamp_user';
   const HINT = 'Type your Bandcamp username, or paste your profile link, to see the artists you follow there.';
@@ -23,6 +27,7 @@
   let request = 0;      // the latest one; older answers are dropped
   let asked = '';       // the name being loaded, '' when nothing is
   let opening = null;   // the artist being looked up
+  const picked = new Set();   // the links of the ticked artists
 
   const isOpen = () => header.classList.contains('open');
 
@@ -46,14 +51,20 @@
 
   // ── The list ───────────────────────────────────────────────────────────────
   function buildTile(a) {
-    const el = document.createElement('button');
-    el.type = 'button';
+    const el = document.createElement('div');
     el.className = 'artist-tile';
-    el.title = a.location ? `${a.name}, ${a.location}` : a.name;
     el.innerHTML = `
-      <span class="artist-pic"><span aria-hidden="true">${escHtml([...a.name][0].toUpperCase())}</span></span>
-      <span class="artist-name" dir="auto">${escHtml(a.name)}</span>
-      <span class="artist-genre" dir="auto">${escHtml(a.genre)}</span>`;
+      <button type="button" class="artist-open">
+        <span class="artist-pic"><span aria-hidden="true">${escHtml([...a.name][0].toUpperCase())}</span></span>
+        <span class="artist-name" dir="auto">${escHtml(a.name)}</span>
+        <span class="artist-genre" dir="auto">${escHtml(a.genre)}</span>
+      </button>
+      <button type="button" class="artist-pick" role="checkbox" aria-checked="false">
+        <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 10.5l3.5 3.5L15 7"/></svg>
+      </button>`;
+    el.firstElementChild.title = a.location ? `${a.name}, ${a.location}` : a.name;
+    el.lastElementChild.title = `Select ${a.name}`;
+    el.lastElementChild.setAttribute('aria-label', `Select ${a.name}`);
     const src = webUrl(a.image);
     if (src) {
       const img = document.createElement('img');
@@ -65,7 +76,7 @@
       img.referrerPolicy = 'no-referrer';
       img.addEventListener('error', () => img.remove());
       img.src = src;
-      el.firstElementChild.appendChild(img);
+      el.querySelector('.artist-pic').appendChild(img);
     }
     return el;
   }
@@ -83,6 +94,10 @@
     shown = { user: data.user, total: data.total, truncated: data.truncated };
     tools.classList.toggle('hidden', !artists.length);
     refreshBtn.classList.remove('hidden');
+    // A refreshed list keeps the ticks of who is still on it.
+    const listed = new Set(artists.map((a) => a.url));
+    picked.forEach((url) => { if (!listed.has(url)) picked.delete(url); });
+    syncPicked();
     sortList();
     applyFilter();
     watchGenres();
@@ -96,6 +111,8 @@
     tools.classList.add('hidden');
     refreshBtn.classList.add('hidden');
     filterInput.value = '';
+    picked.clear();
+    syncPicked();
     watchGenres();
   }
 
@@ -118,6 +135,8 @@
     const found = new Set(matching());
     artists.forEach((a) => a.el.classList.toggle('hidden', !found.has(a)));
     list.classList.toggle('hidden', !found.size);
+    allBtn.classList.toggle('hidden', !found.size);
+    allBtn.textContent = found.size < artists.length ? `Select these ${found.size}` : 'Select all';
     list.scrollTop = 0;
     if (!artists.length) {
       say(`“${shown.user}” doesn’t follow any artists on Bandcamp.`);
@@ -249,7 +268,7 @@
     }
     opening = artist;
     genresCall?.abort();   // the artist's page goes first
-    const { el } = artist;
+    const el = artist.el.firstElementChild;
     const hadFocus = document.activeElement === el;
     el.disabled = true;
     let userMoved = false;
@@ -287,6 +306,126 @@
     metaSection.scrollIntoView({ behavior: 'smooth', block: fits ? 'start' : 'end' });
   }
 
+  // ── Several at once ────────────────────────────────────────────────────────
+  function syncPicked() {
+    artists.forEach((a) => {
+      const on = picked.has(a.url);
+      a.el.classList.toggle('is-picked', on);
+      a.el.lastElementChild.setAttribute('aria-checked', String(on));
+    });
+    // The first tick brings the choice made in the main form.
+    if (picked.size && bar.classList.contains('hidden')) {
+      const { type, format } = choiceFor('bandcamp');
+      formatSelect.innerHTML = formatOptions('bandcamp');
+      formatSelect.value = `${type}:${format}`;
+    }
+    bar.classList.toggle('hidden', !picked.size);
+    list.classList.toggle('is-picking', !!picked.size);
+    $('#artists-picked').textContent = `${countOf(picked.size, 'artist')} selected`;
+  }
+
+  function togglePicked(artist) {
+    if (!picked.delete(artist.url)) picked.add(artist.url);
+    syncPicked();
+  }
+
+  async function downloadPicked() {
+    const btn = $('#artists-download');
+    if (btn.disabled || !picked.size) return;
+    btn.disabled = true;
+    const [type, format] = formatSelect.value.split(':');
+    // In the order they are listed.
+    const chosen = [...list.children].map((el) => artists.find((a) => a.el === el))
+      .filter((a) => picked.has(a.url));
+    try {
+      const run = await api('POST', '/api/bandcamp/artists', {
+        artists: chosen.map((a) => ({ url: a.url, name: a.name })),
+        download_type: type,
+        format,
+        bitrate: bitrateFor(type, format),
+        cover_settings: type === 'cover_audio'
+          ? { ...currentCoverSettings, output_format: format } : null,
+        include_description: $('#description-toggle')?.checked || false,
+      });
+      toast(run.added ? `Added ${countOf(run.added, 'artist')}` : 'Already on the list',
+        run.added ? 'success' : 'info');
+      picked.clear();
+      syncPicked();
+      showRun(run);
+      runCard?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    } catch (err) {
+      toast('Download failed: ' + err.message, 'error');
+    } finally {
+      btn.disabled = false;
+    }
+  }
+
+  // The run has a card of its own above the artists' zips. The server works
+  // through the list, so the card only follows.
+  let runCard = null;
+  let runTimer = null;
+  const zips = new Map();   // artists whose zip card was shown → still downloading then
+
+  function showRun(run) {
+    clearTimeout(runTimer);
+    if (!runCard) {
+      runCard = document.createElement('div');
+      runCard.className = 'dl-item batch-banner';
+      runCard.id = 'artists-run';
+      runCard.innerHTML = `
+        <div class="batch-title"></div>
+        <div class="batch-status" aria-live="polite"></div>
+        <ul class="artists-problems hidden"></ul>
+        <div class="artists-run-actions">
+          <button type="button" class="dl-btn" data-act="continue">Continue</button>
+          <button type="button" class="dl-btn" data-act="stop">Cancel the rest</button>
+        </div>`;
+      runCard.addEventListener('click', async (e) => {
+        const act = e.target.closest('[data-act]')?.dataset.act;
+        if (!act) return;
+        try {
+          showRun(await api('POST', `/api/bandcamp/artists/${act}`));
+        } catch (err) { toast(err.message, 'error'); }
+      });
+    }
+    const running = run.active || run.paused;
+    (run.batches || []).forEach((b) => {
+      const before = zips.get(b.batch_id);
+      zips.set(b.batch_id, b.open);
+      // Going on after a pause: its card is made anew.
+      if (before === false && b.open) $(`#batch-${b.batch_id}`)?.remove();
+      if (before === undefined || (!before && b.open)) trackBatch(b);
+    });
+    if (activeList.firstElementChild !== runCard) activeList.prepend(runCard);
+    activeSection.classList.remove('hidden');
+
+    runCard.querySelector('.batch-title').textContent = running
+      ? `${run.finished} of ${countOf(run.total, 'artist')} finished`
+      : `${countOf(run.total, 'artist')} finished`;
+    runCard.querySelector('.batch-status').textContent = run.note
+      || (run.now?.length ? `Downloading ${run.now.join(', ')}`
+        : (running ? 'Reading the next artist’s page…' : 'Each artist has a zip below.'));
+    const problems = runCard.querySelector('ul');
+    problems.replaceChildren(...(run.problems || []).map((p) => {
+      const li = document.createElement('li');
+      li.textContent = `${p.artist}: ${p.note}`;
+      return li;
+    }));
+    problems.classList.toggle('hidden', !run.problems?.length);
+    runCard.querySelector('[data-act=continue]').classList.toggle('hidden', !run.paused);
+    runCard.querySelector('[data-act=stop]').classList.toggle('hidden', !run.left);
+    if (run.active) runTimer = setTimeout(followRun, 3000);
+  }
+
+  async function followRun() {
+    if (document.hidden) { runTimer = setTimeout(followRun, 3000); return; }
+    try {
+      showRun(await api('GET', '/api/bandcamp/artists'));
+    } catch (_) {
+      runTimer = setTimeout(followRun, 5000);
+    }
+  }
+
   // ── Events ─────────────────────────────────────────────────────────────────
   form.addEventListener('submit', (e) => {
     e.preventDefault();
@@ -305,13 +444,24 @@
   filterInput.addEventListener('keydown', (e) => {
     if (e.key !== 'Enter' || e.isComposing) return;
     const found = matching();
-    if (found.length === 1) openArtist(found[0]);
+    if (found.length !== 1) return;
+    if (picked.size) togglePicked(found[0]);
+    else openArtist(found[0]);
   });
   list.addEventListener('click', (e) => {
     const el = e.target.closest('.artist-tile');
     const artist = el && artists.find((a) => a.el === el);
-    if (artist) openArtist(artist);
+    if (!artist) return;
+    // Once one is ticked, pressing anywhere on the others ticks them too.
+    if (picked.size || e.target.closest('.artist-pick')) togglePicked(artist);
+    else openArtist(artist);
   });
+  allBtn.addEventListener('click', () => {
+    matching().forEach((a) => picked.add(a.url));
+    syncPicked();
+  });
+  $('#artists-clear').addEventListener('click', () => { picked.clear(); syncPicked(); });
+  $('#artists-download').addEventListener('click', downloadPicked);
 
   // Bandcamp is asked the first time the panel is opened, not on every visit.
   header.addEventListener('click', () => {
@@ -321,4 +471,12 @@
 
   nameInput.value = storageGet(USER_KEY, '');
   say(HINT);
+
+  // Left running by an earlier visit.
+  api('GET', '/api/bandcamp/artists').then((run) => {
+    if (runCard || !(run.active || run.paused)) return;
+    // The finished ones are put back with every other batch, if still there.
+    run.batches.filter((b) => !b.open).forEach((b) => zips.set(b.batch_id, false));
+    showRun(run);
+  }).catch(() => {});
 })();

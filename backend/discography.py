@@ -273,6 +273,39 @@ _BUSY_SECONDS = 5 * 60
 _busy_until = 0.0   # time.monotonic(); asking again sooner makes it last longer
 
 
+def busy_seconds() -> float:
+    """How long to leave Bandcamp alone after it refused."""
+    return max(_BUSY_SECONDS, _busy_until - time.monotonic()) + 5
+
+
+def release_job(url: str, title: str, artist: str, platform: str,
+                options: dict, batch_id: str) -> dict:
+    """One release of an artist, as the queue takes it."""
+    return {
+        **options,
+        'url': url,
+        # A single uploaded cover can't stand in for a whole discography —
+        # each album keeps its own artwork.
+        'cover_id': None,
+        'source': 'discography',
+        'batch_id': batch_id,
+        # Held from auto-cleanup until the combined zip is fetched, so the
+        # first albums don't expire while the last ones are still running.
+        'keep_file': True,
+        'metadata': {
+            'is_playlist': True,
+            'platform': platform,
+            'title': title,
+            'album': title,
+            'artist': artist,
+            'track_count': 0,
+            'url': url,
+            # Tells the queue to extract the real tracklist before starting.
+            'needs_resolve': True,
+        },
+    }
+
+
 async def _fetch_page(page_url: str) -> str:
     """GET a page's HTML, or '' on any failure but a refusal."""
     import urllib.error

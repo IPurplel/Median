@@ -22,6 +22,7 @@ from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from pydantic import BaseModel, Field, field_validator, model_validator
 
 from backend import follows
+from backend import artist_groups
 from backend.discography import SiteBusy
 from backend.config import settings, validate_settings
 from backend.db_models import init_db, get_db, row_to_dict
@@ -174,6 +175,7 @@ async def lifespan(app: FastAPI):
     start_scheduler()
     from backend.queue_manager import resume_downloads, stop_downloads
     resume_downloads(interrupted)
+    artist_groups.resume()
 
     _http_session = aiohttp.ClientSession(
         timeout=aiohttp.ClientTimeout(total=30),
@@ -198,6 +200,7 @@ async def lifespan(app: FastAPI):
 
     yield
 
+    await artist_groups.halt()
     await stop_downloads()
     for t in list(_cleanup_tasks):
         t.cancel()
@@ -450,6 +453,33 @@ class DiscographyDownloadRequest(DownloadRequest):
     the fallback when the client sends no explicit album selection.
     """
     albums: List[DiscographyAlbum] = []
+
+
+class ChosenArtist(BaseModel):
+    url: str = Field(max_length=settings.MAX_URL_LENGTH)
+    name: str = Field("", max_length=300)
+
+
+class ArtistGroupRequest(DownloadRequest):
+    """Any number of Bandcamp artists, all with the same options."""
+    url: str = ""
+    artists: List[ChosenArtist] = Field(min_length=1)
+
+
+def _release_options(req: DownloadRequest) -> dict:
+    """The options that apply to every release of an artist."""
+    return {
+        'download_type': req.download_type,
+        'format': req.format,
+        'bitrate': req.bitrate,
+        'concatenate': req.concatenate,
+        'crossfade': req.crossfade,
+        'crossfade_duration': req.crossfade_duration,
+        'quality': req.quality,
+        'skip_segments': req.skip_segments,
+        'cover_settings': req.cover_settings.dict() if req.cover_settings else None,
+        'include_description': req.include_description,
+    }
 
 
 class BackupRequest(BaseModel):
@@ -920,6 +950,40 @@ async def bandcamp_genres(req: BandcampGenresRequest, request: Request):
         left.cancel()
 
 
+@app.post("/api/bandcamp/artists", dependencies=[Depends(require_token)])
+async def download_artists(req: ArtistGroupRequest, request: Request):
+    """Download everything by each of these artists, one artist at a time."""
+    if not _rate_check(_get_client_ip(request), limit=_RL_LIMIT, window=_RL_WINDOW):
+        raise HTTPException(429, "Too many requests — please wait before trying again")
+    for artist in req.artists:
+        is_valid, platform, error = validate_url(artist.url, max_length=settings.MAX_URL_LENGTH)
+        if not is_valid or platform != 'bandcamp':
+            raise HTTPException(400, error or f"{artist.url} isn't a Bandcamp artist")
+    _use_cover_video(req, 'bandcamp')
+    added = artist_groups.add(
+        [{'url': a.url, 'name': _one_line(a.name) or urlparse(a.url).netloc} for a in req.artists],
+        _release_options(req))
+    return {**artist_groups.status(), 'added': added}
+
+
+@app.get("/api/bandcamp/artists")
+async def artists_progress():
+    return artist_groups.status()
+
+
+@app.post("/api/bandcamp/artists/continue", dependencies=[Depends(require_token)])
+async def continue_artists():
+    artist_groups.go_on()
+    return artist_groups.status()
+
+
+@app.post("/api/bandcamp/artists/stop", dependencies=[Depends(require_token)])
+async def stop_artists():
+    """Forget the artists not started yet. What is downloading finishes."""
+    artist_groups.stop()
+    return artist_groups.status()
+
+
 @app.post("/api/discography/download", dependencies=[Depends(require_token)])
 async def start_discography_download(req: DiscographyDownloadRequest, request: Request):
     """Queue one download per album, each landing in its own folder.
@@ -933,7 +997,7 @@ async def start_discography_download(req: DiscographyDownloadRequest, request: R
     if not _rate_check(ip, limit=_RL_LIMIT, window=_RL_WINDOW):
         raise HTTPException(429, "Too many requests — please wait before trying again")
 
-    from backend.discography import resolve_discography
+    from backend.discography import release_job, resolve_discography
 
     base_meta = await extract_metadata(req.url)
     if 'error' in base_meta:
@@ -971,38 +1035,8 @@ async def start_discography_download(req: DiscographyDownloadRequest, request: R
         _use_cover_video(req, platform)
 
         title = (album.get('title') or '').strip() or album_url
-        download_id = await enqueue_download({
-            'url': album_url,
-            'download_type': req.download_type,
-            'format': req.format,
-            'bitrate': req.bitrate,
-            'concatenate': req.concatenate,
-            'crossfade': req.crossfade,
-            'crossfade_duration': req.crossfade_duration,
-            'quality': req.quality,
-            'skip_segments': req.skip_segments,
-            'cover_settings': req.cover_settings.dict() if req.cover_settings else None,
-            # A single uploaded cover can't stand in for a whole discography —
-            # each album keeps its own artwork.
-            'cover_id': None,
-            'include_description': req.include_description,
-            'source': 'discography',
-            'batch_id': batch_id,
-            # Held from auto-cleanup until the combined zip is fetched, so the
-            # first albums don't expire while the last ones are still running.
-            'keep_file': True,
-            'metadata': {
-                'is_playlist': True,
-                'platform': platform,
-                'title': title,
-                'album': title,
-                'artist': artist,
-                'track_count': 0,
-                'url': album_url,
-                # Tells the queue to extract the real tracklist before starting.
-                'needs_resolve': True,
-            },
-        })
+        download_id = await enqueue_download(release_job(
+            album_url, title, artist, platform, _release_options(req), batch_id))
         queued.append({'download_id': download_id, 'title': title, 'url': album_url})
 
     if not queued:
@@ -1307,11 +1341,11 @@ async def discography_batches():
             GROUP BY batch_id
             HAVING (running > 0 OR held > 0) AND collected = 0
             ORDER BY last_activity DESC
-            LIMIT 10
         """).fetchall()
     finally:
         db.close()
 
+    unsettled = artist_groups.unsettled()
     return {'batches': [{
         'batch_id': r['batch_id'],
         'artist': r['artist'] or '',
@@ -1319,7 +1353,7 @@ async def discography_batches():
         'completed': r['completed'],
         'failed': r['total'] - r['completed'] - r['running'],
         'in_progress': r['running'],
-        'all_done': r['running'] == 0,
+        'all_done': r['running'] == 0 and r['batch_id'] not in unsettled,
         'total_size': r['total_size'] or 0,
     } for r in rows]}
 
@@ -1349,7 +1383,7 @@ async def discography_batch(batch_id: str):
         'completed': len(ready),
         'failed': len(done) - len(ready),
         'in_progress': len(albums) - len(done),
-        'all_done': len(done) == len(albums),
+        'all_done': len(done) == len(albums) and batch_id not in artist_groups.unsettled(),
         'total_size': sum(a['file_size'] for a in ready),
         'albums': albums,
     }
