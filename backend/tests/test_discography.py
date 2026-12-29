@@ -239,9 +239,9 @@ def no_cache(monkeypatch):
 def test_resolve_falls_through_to_the_second_page(no_cache, monkeypatch):
     seen = []
 
-    async def fake_flat(page):
+    async def fake_flat(page, limit=0):
         seen.append(page)
-        if page.endswith('/albums'):
+        if page.endswith(('/albums', '/tracks')):
             return []                       # account has no "albums" tab
         return [_entry("https://soundcloud.com/u/sets/ep-one", "EP One")]
 
@@ -253,10 +253,82 @@ def test_resolve_falls_through_to_the_second_page(no_cache, monkeypatch):
     assert seen == [
         "https://soundcloud.com/u/albums",
         "https://soundcloud.com/u/sets",
+        "https://soundcloud.com/u/tracks",
     ]
     assert result['source_page'] == "https://soundcloud.com/u/sets"
     assert [a['title'] for a in result['albums']] == ["EP One"]
     assert result['artist'] == 'U'
+
+
+def _listing(monkeypatch, pages, html=''):
+    async def flat(page, limit=0):
+        return pages.get(page, [])
+
+    async def fetch(_page):
+        return html
+    monkeypatch.setattr(disco, "_flat_entries", flat)
+    monkeypatch.setattr(disco, "_fetch_page", fetch)
+
+
+def _found(url):
+    result = asyncio.run(resolve_discography(url))
+    return [(a['title'], a['single']) for a in result['albums']], result
+
+
+_BC = "https://a.bandcamp.com"
+
+
+def test_bandcamp_singles_come_after_the_albums(no_cache, monkeypatch):
+    html = '''<li data-item-id="track-1"><a href="/track/alone"><p class="title">Alone!</p></a></li>
+              <li data-item-id="album-1"><a href="/album/x"><p class="title">X</p></a></li>'''
+    _listing(monkeypatch, {f"{_BC}/music": [_entry(f"{_BC}/track/alone"), _entry(f"{_BC}/album/x")]},
+             html)
+    # From the link of one song as well
+    found, result = _found(f"{_BC}/track/alone")
+    assert found == [("X", False), ("Alone!", True)]
+    assert result['albums'][1]['url'] == f"{_BC}/track/alone"
+
+
+@pytest.mark.parametrize('kind,expected', [
+    ('album', [("X", False)]), ('song', [("Alone", True)])])
+def test_a_band_with_one_release(no_cache, monkeypatch, kind, expected):
+    """Its page is that release, and the songs on it are not singles."""
+    own = {'album': f'{_BC}/album/x', 'song': f'{_BC}/track/alone'}[kind]
+    html = f'''<meta property="og:type" content="{kind}">
+               <meta property="og:url"   content="{own}">
+               <a href="{own}">.</a><a href="/track/one">One</a>'''
+    _listing(monkeypatch, {f"{_BC}/music": [_entry(f"{_BC}/track/one"), _entry(f"{_BC}/track/two")]},
+             html)
+    assert _found(own)[0] == expected
+
+
+def test_classic_bandcamp_layout_lists_singles_too(no_cache, monkeypatch):
+    html = '''<div class="ipCellLabel1"><a href="/album/x">X</a></div>
+              <div class="ipCellLabel1"><a href="/track/alone">Alone</a></div>'''
+    _listing(monkeypatch, {}, html)
+    assert _found(f"{_BC}/album/x")[0] == [("X", False), ("Alone", True)]
+
+
+_SC = "https://soundcloud.com/u"
+
+
+def test_soundcloud_songs_on_an_album_are_not_listed_again(no_cache, monkeypatch):
+    songs = [_entry(f"{_SC}/{n}", n, id=i) for i, n in enumerate(['one', 'two', 'alone'])]
+    _listing(monkeypatch, {
+        f"{_SC}/albums": [_entry(f"{_SC}/sets/ep", "EP")],
+        # A set names some of its songs by their number alone
+        f"{_SC}/sets/ep": [songs[0], {'url': 'https://api-v2.soundcloud.com/tracks/1', 'id': '1'}],
+        f"{_SC}/tracks": songs,
+    })
+    assert _found(f"{_SC}/alone")[0] == [("EP", False), ("alone", True)]
+
+
+def test_soundcloud_account_with_songs_only(no_cache, monkeypatch):
+    monkeypatch.setattr(disco.settings, "MAX_DISCOGRAPHY_ALBUMS", 2)
+    _listing(monkeypatch, {f"{_SC}/tracks": [_entry(f"{_SC}/s{n}", str(n), id=n) for n in range(3)]})
+    found, result = _found(f"{_SC}/s1")
+    assert found == [("0", True), ("1", True)]
+    assert result['truncated'] is True
 
 
 def test_resolve_with_no_albums_is_not_an_error(no_cache, monkeypatch):
@@ -463,3 +535,24 @@ def test_pending_metadata_failure_raises(monkeypatch):
         asyncio.run(
             qm._resolve_pending_metadata("id-2", "https://a.bandcamp.com/album/x", {})
         )
+
+
+def test_a_single_from_the_listing_is_not_marked_as_merged():
+    """Merging is asked for once, for all of the artist's releases."""
+    from backend import db_models, queue_manager
+    db_models.init_db()
+    asked = {'is_playlist': True, 'title': 'Alone'}
+    ids = {kind: queue_manager.create_download_record(
+        url='https://a.bandcamp.com/x', platform='bandcamp', metadata=asked, download_type='audio',
+        fmt='mp3', bitrate='320k', concatenate=True) for kind in (True, False)}
+    for kind, download_id in ids.items():
+        queue_manager.update_download_metadata(download_id, {'is_playlist': kind, 'title': 'Alone'})
+    db = db_models.get_db()
+    try:
+        merged = {k: db.execute("SELECT is_concatenated FROM downloads WHERE id = ?", (i,)).fetchone()[0]
+                  for k, i in ids.items()}
+        db.execute("DELETE FROM downloads WHERE id IN (?, ?)", tuple(ids.values()))
+        db.commit()
+    finally:
+        db.close()
+    assert merged == {True: 1, False: 0}

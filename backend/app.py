@@ -850,7 +850,7 @@ async def delete_follow(follow_id: str):
 
 @app.post("/api/discography")
 async def discography(req: DiscographyRequest, request: Request):
-    """Every album by the artist behind this URL, for the album picker."""
+    """Every album and single by the artist behind this URL, for the picker."""
     ip = _get_client_ip(request)
     if not _rate_check(ip, limit=_RL_LIMIT, window=_RL_WINDOW):
         raise HTTPException(429, "Too many requests — please wait before trying again")
@@ -898,7 +898,7 @@ async def start_discography_download(req: DiscographyDownloadRequest, request: R
         albums = (await resolve_discography(req.url, base_meta)).get('albums', [])
 
     if not albums:
-        raise HTTPException(422, "No albums found for this artist")
+        raise HTTPException(422, "Nothing was found for this artist")
 
     if len(albums) > settings.MAX_DISCOGRAPHY_ALBUMS:
         raise HTTPException(
@@ -1356,15 +1356,31 @@ def _short_error(message: str) -> str:
     return text[:200].strip().rstrip(';')
 
 
-def _album_folder(row) -> str:
-    """The album's folder name inside the combined zip. Shared so the audio and
-    the description.md beside it can never disagree about where they belong."""
+def _album_folders(rows: list) -> dict:
+    """{download id: its folder inside the combined zip}. Shared so the audio
+    and the description.md beside it can never disagree about where they belong.
+
+    A single often has the name of an album. In one folder they would replace
+    each other's files, so the album keeps the name and the single says it is one.
+    """
     from backend.utils.validators import sanitize_filename
 
-    return sanitize_filename(row['album'] or row['title'] or 'Album') or 'Album'
+    folders, taken = {}, set()
+    for row in sorted(rows, key=lambda r: not r['is_playlist']):
+        names = (row['album'], row['title']) if row['is_playlist'] else (row['title'], row['album'])
+        name = folder = sanitize_filename(names[0] or names[1] or 'Album') or 'Album'
+        if folder.casefold() in taken and not row['is_playlist']:
+            folder = name = f'{name} (Single)'
+        n = 1
+        while folder.casefold() in taken:
+            n += 1
+            folder = f'{name} ({n})'
+        taken.add(folder.casefold())
+        folders[row['id']] = folder
+    return folders
 
 
-def _album_zip_entries(row) -> list:
+def _album_zip_entries(row, folder: str) -> list:
     """(source path, path inside the zip, its time there) for one album in the
     combined zip."""
     raw = row['file_path']
@@ -1378,7 +1394,6 @@ def _album_zip_entries(row) -> list:
     if not path.exists():
         return []
 
-    folder = _album_folder(row)
     if path.is_file():
         # A merged album is a single file — still give it its own folder so
         # every album unzips the same way.
@@ -1408,8 +1423,9 @@ async def get_batch_file(batch_id: str):
     # once and expects it applied to every album, not just the ones fetched
     # individually.
     plan, included = [], []
+    folders = _album_folders(completed)
     for row in completed:
-        album_entries = _album_zip_entries(row)
+        album_entries = _album_zip_entries(row, folders[row['id']])
         if album_entries:
             plan.append((row, album_entries))
             included.append(row['album'] or row['title'] or 'Album')
@@ -1479,14 +1495,14 @@ async def get_batch_file(batch_id: str):
                                     None, _read_file_chapters, merged
                                 )
                         zf.writestr(
-                            f"{_album_folder(row)}/description.md",
+                            f"{folders[row['id']]}/description.md",
                             _safe_description_md(row, chapters),
                         )
                     except Exception as e:
                         # Not fatal, and not lost either: the sweep below writes
                         # the short form for anything that failed here.
                         app_logger.warning(
-                            f"Batch zip description failed for {_album_folder(row)}: {e}"
+                            f"Batch zip description failed for {folders[row['id']]}: {e}"
                         )
                     out = sink.drain()
                     if out:
@@ -1499,7 +1515,7 @@ async def get_batch_file(batch_id: str):
             # archive really contains beats trusting that the writes worked.
             present = set(zf.namelist())
             for row, _ in plan:
-                name = f"{_album_folder(row)}/description.md"
+                name = f"{folders[row['id']]}/description.md"
                 if not _wants_description(row) or name in present:
                     continue
                 app_logger.warning(f"Batch zip: {name} was missing — writing it again")

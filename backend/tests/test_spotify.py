@@ -207,7 +207,7 @@ def test_a_page_without_the_blob_fails_readably(monkeypatch):
 
 def test_an_artist_link_points_at_the_discography_picker(monkeypatch):
     monkeypatch.setattr(spotify, '_fetch', lambda *a, **k: _page(TRACK))
-    with pytest.raises(RuntimeError, match='every album by this artist'):
+    with pytest.raises(RuntimeError, match='everything by this artist'):
         spotify.fetch_metadata('https://open.spotify.com/artist/4tZwfgrHOc3mvqYlEYSvVi')
 
 
@@ -281,11 +281,39 @@ def test_discography_drops_bootlegs_and_live_albums(monkeypatch):
              'secondary-types': []},
         ]},
     }
-    monkeypatch.setattr(spotify, '_mb_get', lambda path, params, **kw: responses[path])
+    monkeypatch.setattr(spotify, '_mb_get', lambda path, params, **kw: (
+        {} if params.get('type') == 'single' else responses[path]))
 
     albums = spotify.artist_discography('Daft Punk')
     assert [a['title'] for a in albums] == ['Homework', 'Discovery']   # oldest first
     assert albums[0]['url'].endswith('/release-group/a')
+
+
+@pytest.mark.parametrize('broken,titles', [
+    ('', ['Homework', 'Veridis Quo']),
+    ('recording', ['Homework', 'burnin’', 'Veridis Quo']),   # better twice than not at all
+    ('single', ['Homework'])])
+def test_singles_that_are_on_an_album_are_left_out(monkeypatch, broken, titles):
+    def answer(path, params, **kw):
+        if broken in (path, params.get('type')):
+            raise RuntimeError('busy')
+        if path == 'artist':
+            return {'artists': [{'id': 'mbid-1'}]}
+        if path == 'recording':
+            assert params['query'] == 'rgid:(a)'
+            return {'recordings': [{'title': "Burnin'"}, {'title': 'Da Funk'}]}
+        if params['type'] == 'single':
+            return {'release-groups': [
+                {'id': 'c', 'title': 'Veridis Quo', 'first-release-date': '2024'},
+                {'id': 'b', 'title': 'burnin’', 'first-release-date': '1997'}]}
+        return {'release-groups': [{'id': 'a', 'title': 'Homework', 'first-release-date': '1997'}]}
+    monkeypatch.setattr(spotify, '_mb_get', answer)
+
+    problems = []
+    found = spotify.artist_discography('Daft Punk', problems)
+    assert bool(problems) == bool(broken)   # an incomplete list isn't kept
+    assert [a['title'] for a in found] == titles
+    assert [a['single'] for a in found] == [False] + [True] * (len(titles) - 1)
 
 
 def test_discography_of_an_unknown_artist_is_empty_not_an_error(monkeypatch):

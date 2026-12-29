@@ -244,7 +244,8 @@ def update_download_metadata(download_id: str, metadata: dict):
             UPDATE downloads SET
                 title = ?, artist = ?, album = ?, duration = ?,
                 thumbnail_url = ?, is_playlist = ?, playlist_count = ?,
-                tags = ?, release_date = ?, artist_url = ?
+                tags = ?, release_date = ?, artist_url = ?,
+                is_concatenated = CASE WHEN ? THEN is_concatenated ELSE 0 END
             WHERE id = ?
         """, (
             metadata.get('title', ''),
@@ -257,6 +258,7 @@ def update_download_metadata(download_id: str, metadata: dict):
             json.dumps(metadata.get('tags') or []),
             metadata.get('release_date', '') or '',
             metadata.get('artist_url', '') or '',
+            1 if metadata.get('is_playlist') else 0,
             download_id,
         ))
         db.commit()
@@ -574,7 +576,11 @@ async def _run_download(download_id: str, download_params: dict):
             download_states[download_id]['message'] = 'Reading album details...'
             metadata = await _resolve_pending_metadata(download_id, url, metadata)
             download_params['metadata'] = metadata
+            # Merging was asked for all of the artist's releases; one song has
+            # nothing to merge.
+            concatenate = bool(concatenate and metadata.get('is_playlist'))
             download_states[download_id].update({
+                'is_concatenated': concatenate,
                 'title': metadata.get('title', ''),
                 'artist': metadata.get('artist', ''),
                 'total_tracks': metadata.get('track_count', 0),

@@ -27,7 +27,7 @@ Works with **YouTube**, **SoundCloud**, **Bandcamp** and **Spotify**\*, and runs
 | 🎬 **Video** | MP4, MKV or WebM. 1080p unless you choose another size, up to 4K when the video has it. YouTube videos keep their chapters, and their Arabic and English subtitles when the uploader added them |
 | 🖼️ **Cover + Audio** | A video made from the cover art, for one song or a whole album. The cover is never enlarged. MP4 from a SoundCloud or Bandcamp link makes this video |
 | 📀 **Albums and playlists** | As separate songs, or merged into one file with chapters. Up to 8 songs at a time from SoundCloud and Bandcamp, 5 from YouTube and Spotify |
-| 🗂️ **Whole discography** | Every album by an artist from one link. Pick the ones you want and get them in one ZIP, a folder for each |
+| 🗂️ **Whole discography** | Every album and single by an artist from the link of any album or song. Pick the ones you want and get them in one ZIP, a folder for each |
 | 🟢 **Spotify links** | Songs, albums, playlists and artists, with Spotify's names, cover and track numbers. No account needed |
 | 🔗 **Several links** | A row for each link, with its own format and download button |
 
@@ -242,7 +242,7 @@ What Median does instead is what tools like spotDL do: it reads the **metadata**
 | `/track/…` | One song, matched and downloaded |
 | `/album/…` | Full tracklist, one folder, correct track numbers |
 | `/playlist/…` | Same, tagged `Various Artists` when the artists differ |
-| `/artist/…` | Feeds the discography picker — the album list comes from [MusicBrainz](https://musicbrainz.org), since Spotify won't serve a back catalogue without a paid key |
+| `/artist/…` | Feeds the discography picker — the list of albums and singles comes from [MusicBrainz](https://musicbrainz.org), since Spotify won't serve a back catalogue without a paid key |
 
 `spotify:album:…` URIs (what the desktop app copies) and `/intl-xx/` locale links both work.
 
@@ -330,7 +330,7 @@ The full API is served at `/api/`. Key endpoints:
 | `GET` | `/api/platforms` | Platform reachability check |
 | `POST` | `/api/validate` | Validate a URL and fetch metadata |
 | `POST` | `/api/download` | Queue a download |
-| `POST` | `/api/discography` | List every album by the artist behind a URL |
+| `POST` | `/api/discography` | List every album and single by the artist behind a URL |
 | `POST` | `/api/discography/download` | Queue one download per album, each in its own folder |
 | `GET` | `/api/discography/batches` | Batches still running or waiting to be collected |
 | `GET` | `/api/discography/batch/{id}` | Progress of one discography batch |

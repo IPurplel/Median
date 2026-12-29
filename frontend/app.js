@@ -336,14 +336,14 @@ function renderMeta(meta) {
     }
     if (totalDurStr) sub += ` · ${totalDurStr}`;
     $('#concat-option').classList.remove('hidden');
-    $('#discography-option').classList.remove('hidden');
     syncCrossfadeUI();
   } else {
     if (meta.duration_display) sub = meta.duration_display;
     $('#concat-option').classList.add('hidden');
     $('#crossfade-option').classList.add('hidden');
-    $('#discography-option').classList.add('hidden');
   }
+  // For one song too: its artist has more.
+  $('#discography-option').classList.remove('hidden');
   $('#meta-sub').textContent = sub;
 
   // Track list — every track is tickable, so songs you don't want can be
@@ -470,7 +470,7 @@ function updateOutput() {
 
   const artist = cleanName(meta.artist) || 'Unknown';
   let file;
-  if (wantsDiscography) file = 'One folder per album';
+  if (wantsDiscography) file = 'One folder per release';
   else if (!meta.is_playlist || merged) {
     file = `${artist} - ${cleanName(meta.title)}${out.ext ? `.${out.ext}` : ''}`;
   } else {
@@ -627,9 +627,9 @@ $('#crossfade-toggle')?.addEventListener('change', (e) => {
   syncCrossfadeUI();
 });
 // ── FULL DISCOGRAPHY OPTION ───────────────────────────────────────────────────
-// Turning the toggle on looks up every album by the same artist and lists them
-// with a checkbox each, so the user can drop the ones they already have.
-// Each checked album is queued as its own download → its own folder.
+// Turning the toggle on looks up every album by the same artist, and the songs
+// released on their own, and lists them with a checkbox each, so the user can
+// drop the ones they already have. Each checked one is queued as its own download → its own folder.
 
 function resetDiscographyUI() {
   discography = null;
@@ -656,8 +656,13 @@ function selectedAlbums() {
 function updateDiscoStatus() {
   const total = discography?.albums?.length || 0;
   const picked = selectedAlbums().length;
+  const singles = (discography?.albums || []).filter((a) => a.single).length;
   const status = $('#discography-status');
-  if (status) status.textContent = `${picked} of ${total} albums selected`;
+  if (status) {
+    status.textContent = `${picked} of ${total} selected`
+      + (singles ? ` · ${countOf(total - singles, 'album')}, ${countOf(singles, 'single')}` : '')
+      + (discography?.truncated ? ` · only the first ${total} are listed` : '');
+  }
   const btn = $('#discography-selectall');
   if (btn) btn.textContent = picked === total ? 'Deselect all' : 'Select all';
 }
@@ -670,7 +675,7 @@ function renderDiscography() {
     list.classList.add('hidden');
     $('#discography-selectall').classList.add('hidden');
     $('#discography-status').textContent =
-      discography?.note || 'No other albums found for this artist.';
+      discography?.note || 'Nothing else was found by this artist.';
     return;
   }
 
@@ -678,6 +683,7 @@ function renderDiscography() {
     <label class="disco-item">
       <input type="checkbox" class="disco-check" data-idx="${i}" checked>
       <span class="disco-name">${escHtml(a.title)}</span>
+      ${a.single ? '<span class="disco-count">Single</span>' : ''}
       ${a.track_count ? `<span class="disco-count">${a.track_count} tracks</span>` : ''}
     </label>
   `).join('');
@@ -696,7 +702,7 @@ async function loadDiscography() {
   if (!url) return;
 
   discoLoading = true;
-  $('#discography-status').textContent = 'Looking up the artist’s albums…';
+  $('#discography-status').textContent = 'Looking up the artist’s albums and singles…';
   $('#discography-list').classList.add('hidden');
   $('#discography-selectall').classList.add('hidden');
 
@@ -996,14 +1002,14 @@ async function startDownload() {
     if (wantsDiscography) {
       const albums = selectedAlbums();
       if (!albums.length) {
-        toast('Select at least one album, or turn the discography option off', 'error');
+        toast('Select at least one release, or turn the option off', 'error');
         return;
       }
       const batch = await api('POST', '/api/discography/download', {
         ...body,
         albums: albums.map(a => ({ url: a.url, title: a.title })),
       });
-      toast(`Queued ${batch.queued.length} album${batch.queued.length === 1 ? '' : 's'}`, 'success');
+      toast(`Queued ${countOf(batch.queued.length, 'release')}`, 'success');
       batch.skipped?.forEach(s => toast(`Skipped ${s.url}: ${s.reason}`, 'warning', 6000));
       pollDownloadBatch(batch.queued, batch.artist, batch.batch_id);
       activeSection.classList.remove('hidden');
@@ -1144,7 +1150,7 @@ function pollDownloadBatch(items, artist, batchId) {
   if (batchId) {
     _batchBanner(batchId, artist, items.length);
     const el = $(`#batch-status-${batchId}`);
-    if (el) el.textContent = `Queued ${items.length} albums…`;
+    if (el) el.textContent = `Queued ${countOf(items.length, 'release')}…`;
   }
 
   const titles = {};
@@ -1171,7 +1177,7 @@ function pollDownloadBatch(items, artist, batchId) {
     const statusEl = batchId && $(`#batch-status-${batchId}`);
     if (statusEl) {
       statusEl.textContent =
-        `${items.length - pending.size} of ${items.length} albums finished…`;
+        `${items.length - pending.size} of ${items.length} finished…`;
     }
 
     let states;
@@ -1211,16 +1217,16 @@ async function finishBatch(batchId) {
   }
 
   if (!s.completed) {
-    el.textContent = `All ${s.total} albums finished, but none downloaded successfully.`;
+    el.textContent = `All ${s.total} finished, but none downloaded successfully.`;
     return;
   }
 
-  browserNotify('All albums finished', `${s.completed} of ${s.total} ready`, batchId);
+  browserNotify('All releases finished', `${s.completed} of ${s.total} ready`, batchId);
   const failedNote = s.failed ? ` · ${s.failed} failed` : '';
   el.innerHTML = `
-    <div>${s.completed} of ${s.total} albums ready${escHtml(failedNote)} · ${fmtSize(s.total_size)}</div>
+    <div>${s.completed} of ${s.total} ready${escHtml(failedNote)} · ${fmtSize(s.total_size)}</div>
     <button class="dl-btn batch-dl-btn" onclick="downloadBatchZip('${batchId}')">
-      ⬇ Download all albums as one zip
+      ⬇ Download everything as one zip
     </button>`;
 }
 
@@ -1239,7 +1245,7 @@ function _batchBanner(batchId, artist, total) {
   banner.className = 'dl-item batch-banner';
   banner.id = `batch-${batchId}`;
   banner.innerHTML = `
-    <div class="batch-title">${escHtml(artist || 'Discography')} — ${total} albums</div>
+    <div class="batch-title">${escHtml(artist || 'Discography')} — ${countOf(total, 'release')}</div>
     <div class="batch-status" id="batch-status-${batchId}">Loading…</div>`;
   activeList.prepend(banner);
   return banner;
@@ -1283,7 +1289,7 @@ function pollBatchSummary(batchId) {
       finishBatch(batchId);
       return;
     }
-    el.textContent = `${s.finished} of ${s.total} albums finished…`;
+    el.textContent = `${s.finished} of ${s.total} finished…`;
   };
   const timer = setInterval(tick, 3000);
   tick();

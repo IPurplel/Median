@@ -30,7 +30,7 @@ def _now() -> str:
 async def _releases(url: str, artist: str) -> tuple:
     """(albums on the artist's page, artist name)."""
     found = await resolve_discography(url, {'artist': artist}, force_refresh=True)
-    albums = found.get('albums') or []
+    albums = [a for a in found.get('albums') or [] if not a.get('single')]
     # A band with a single release has no list, which looks the same as a page
     # that failed to load. Taking one for the other would later announce every
     # old album as new.

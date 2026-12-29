@@ -9,6 +9,7 @@ release. Uses a temporary SQLite database — no network, no yt-dlp. Run with:
 import io
 import uuid
 import zipfile
+from pathlib import Path
 
 import pytest
 
@@ -339,3 +340,22 @@ def test_short_form_description_when_the_full_build_fails(batch_env, monkeypatch
     # An empty build is treated the same way as a failed one
     monkeypatch.setattr(app_mod, "_build_description_md", lambda *a, **k: "   ")
     assert "The Artist" in app_mod._safe_description_md(row, [])
+
+
+def test_a_single_named_like_an_album_keeps_its_own_folder(client, batch_env):
+    from backend import app as app_mod, db_models
+    song = Path(app_mod.settings.UPLOAD_FOLDER) / "The Artist - First (2).mp3"
+    song.write_bytes(b"single")
+    db = db_models.get_db()
+    try:
+        _row(db, title='First', album='', is_playlist=0, file_path=str(song))
+        db.commit()
+    finally:
+        db.close()
+    _want_descriptions()
+
+    zf = _open_zip(client.get(f"/api/discography/batch/{BATCH}/file"))
+    names = zf.namelist()
+    assert len(names) == len(set(names))
+    assert {"First/Song One.mp3", "First/description.md", "First (Single)/description.md"} <= set(names)
+    assert [zf.read(n) for n in names if n.startswith("First (Single)/") and n.endswith('.mp3')] == [b"single"]

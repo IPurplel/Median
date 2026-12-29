@@ -332,7 +332,7 @@ def fetch_metadata(url: str) -> dict:
         # An artist link has no tracklist of its own — it only makes sense
         # through the discography picker, which calls artist_discography().
         raise RuntimeError(
-            "That's an artist link. Use \"Download every album by this artist\" "
+            "That's an artist link. Use \"Download everything by this artist\" "
             "to pick from their releases."
         )
 
@@ -401,7 +401,7 @@ _mb_lock = threading.Lock()
 _mb_last = [0.0]
 
 
-def _mb_get(path: str, params: dict, attempts: int = 3) -> dict:
+def _mb_get(path: str, params: dict, attempts: int = 5) -> dict:
     """One rate-limited JSON MusicBrainz call, backing off when throttled.
 
     MusicBrainz answers 503 rather than queueing when a client is going too
@@ -470,11 +470,70 @@ def parse_release_group_url(url: str) -> str:
     return m.group(1) if m else ''
 
 
-def artist_discography(name: str) -> list:
-    """Albums and EPs by `name`, newest information first.
+_MB_PAGE = 100   # the most MusicBrainz gives at once
+
+
+def _mb_release_groups(artist_id: str, kinds: str, **more) -> list:
+    found = []
+    while len(found) < 5 * _MB_PAGE:
+        page = _mb_get('release-group', {
+            'artist': artist_id, 'type': kinds, 'limit': _MB_PAGE,
+            'offset': len(found), **more,
+        }).get('release-groups') or []
+        found += page
+        if len(page) < _MB_PAGE:
+            break
+    return found
+
+
+def _same_song(title: str) -> str:
+    """A title without case, punctuation or a leading "The", for comparing."""
+    title = re.sub(r'^the\s+', '', title.strip().casefold())
+    return ''.join(c for c in title if c.isalnum())
+
+
+def _mb_songs_on(albums: list, problems: list) -> set:
+    """Titles of the songs on these release groups, as _same_song gives them.
+    What was read before MusicBrainz got too busy still counts."""
+    songs = set()
+    ids = [parse_release_group_url(a['url']) or a['url'].rsplit('/', 1)[-1] for a in albums]
+    for start in range(0, len(ids), 25):
+        query = f"rgid:({' OR '.join(ids[start:start + 25])})"
+        for page in range(6):
+            try:
+                found = _mb_get('recording', {
+                    'query': query, 'limit': _MB_PAGE, 'offset': page * _MB_PAGE,
+                }).get('recordings') or []
+            except Exception as e:
+                problems.append(f'songs on the albums: {e}')
+                return songs
+            songs.update(_same_song(s.get('title') or '') for s in found)
+            if len(found) < _MB_PAGE:
+                break
+    return songs
+
+
+def _mb_singles(artist_id: str, albums: list, problems: list) -> list:
+    """Singles whose song is on none of the albums. Never an error: the albums
+    are worth showing without them."""
+    try:
+        # "website-default" leaves out what was only ever a bootleg.
+        singles = _as_albums(_mb_release_groups(
+            artist_id, 'single', **{'release-group-status': 'website-default'}), single=True)
+    except Exception as e:
+        problems.append(f'singles: {e}')
+        return []
+    songs = _mb_songs_on(albums, problems) if singles else set()
+    return [s for s in singles if _same_song(s['title']) not in songs]
+
+
+def artist_discography(name: str, problems: Optional[list] = None) -> list:
+    """Albums and EPs by `name`, oldest first, then the singles that are on
+    none of them, marked 'single'.
 
     Returns the same album dicts backend.discography builds for the other
-    platforms, so the existing picker renders them unchanged.
+    platforms, so the existing picker renders them unchanged. What couldn't be
+    read is added to `problems`.
     """
     if not name:
         return []
@@ -484,14 +543,13 @@ def artist_discography(name: str) -> list:
         app_logger.info(f"MusicBrainz has no artist matching {name!r}")
         return []
 
-    data = _mb_get('release-group', {
-        'artist': artist_id,
-        'type': 'album|ep',
-        'limit': 100,
-    })
+    albums = _as_albums(_mb_release_groups(artist_id, 'album|ep'))
+    return albums + _mb_singles(artist_id, albums, [] if problems is None else problems)
 
+
+def _as_albums(groups: list, single: bool = False) -> list:
     albums = []
-    for group in data.get('release-groups') or []:
+    for group in groups:
         secondary = {str(s).lower() for s in (group.get('secondary-types') or [])}
         if secondary & _SKIP_SECONDARY:
             continue
@@ -506,17 +564,12 @@ def artist_discography(name: str) -> list:
             'thumbnail': '',
             'track_count': 0,
             'year': (group.get('first-release-date') or '')[:4],
+            'single': single,
         })
 
     # Oldest first reads like a discography; undated entries (bootlegs that
     # slipped the filter, unreleased material) sort last rather than first.
     albums.sort(key=lambda a: a['year'] or '9999')
-
-    if len(albums) > settings.MAX_DISCOGRAPHY_ALBUMS:
-        app_logger.warning(
-            f"Discography truncated to {settings.MAX_DISCOGRAPHY_ALBUMS} albums"
-        )
-        albums = albums[:settings.MAX_DISCOGRAPHY_ALBUMS]
     return albums
 
 

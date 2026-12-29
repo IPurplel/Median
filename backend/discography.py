@@ -1,9 +1,10 @@
-"""Resolve an artist's full discography from a single album URL.
+"""Resolve an artist's full discography from the URL of one album or song.
 
-Given any album/playlist URL Median already accepts, work out where that
-platform lists the artist's other releases, then return every album found
-there. Each album is queued as its own download, so the library ends up with
-one folder per album instead of everything flattened together.
+Given any URL Median already accepts, work out where that platform lists the
+artist's other releases, then return every album found there, and after them
+the songs released on their own (marked 'single'). Each is queued as its own
+download, so the library ends up with one folder per release instead of
+everything flattened together.
 
 Only the album URLs and titles are collected here — resolving every album's
 full tracklist up front would take minutes for a large discography. That work
@@ -12,7 +13,7 @@ happens per album inside the download queue.
 import asyncio
 import re
 from typing import Optional
-from urllib.parse import parse_qs, urlencode, urlparse, urlunparse
+from urllib.parse import parse_qs, urlencode, urljoin, urlparse, urlunparse
 
 from backend.config import settings
 from backend.logger import app_logger
@@ -22,7 +23,8 @@ from backend.utils.ydl_opts_builder import new_ydl
 
 # Cache key prefix — the discography listing is stored in the same table as
 # track metadata, so it needs a namespace that can never collide with a URL.
-_CACHE_PREFIX = 'discography::'
+# The number goes up when the listing changes, so an old one isn't used.
+_CACHE_PREFIX = 'discography2::'
 _CACHE_TTL = 6 * 3600
 
 _BANDCAMP_HOST_RE = re.compile(r'^([\w-]+\.bandcamp\.com)$', re.IGNORECASE)
@@ -116,11 +118,24 @@ def _is_album_entry(entry: dict, platform: str) -> bool:
     return True
 
 
-def _entries_to_albums(entries: list, platform: str) -> list:
+def _is_single_entry(entry: dict, platform: str) -> bool:
+    """A song's own page. Whether it is on an album too is not said here."""
+    url = urlparse((entry or {}).get('url') or (entry or {}).get('webpage_url') or '')
+    if platform == 'bandcamp':
+        return bool(url.netloc) and '/track/' in url.path
+    if platform == 'soundcloud':
+        return (url.netloc.lower() in ('soundcloud.com', 'www.soundcloud.com')
+                and len(url.path.strip('/').split('/')) == 2)
+    return False
+
+
+def _entries_to_albums(entries: list, platform: str, wanted=_is_album_entry,
+                       limit: int = 0) -> list:
+    limit = limit or settings.MAX_DISCOGRAPHY_ALBUMS
     albums = []
     seen = set()
     for entry in entries or []:
-        if not _is_album_entry(entry, platform):
+        if not wanted(entry, platform):
             continue
         raw_url = entry.get('url') or entry.get('webpage_url')
         album_url = _clean_url(raw_url)
@@ -135,16 +150,29 @@ def _entries_to_albums(entries: list, platform: str) -> list:
             'title_is_guess': not title,
             'thumbnail': entry.get('thumbnail') or '',
             'track_count': int(entry.get('playlist_count') or 0),
+            'single': wanted is _is_single_entry,
         })
-        if len(albums) >= settings.MAX_DISCOGRAPHY_ALBUMS:
-            app_logger.warning(
-                f"Discography truncated to {settings.MAX_DISCOGRAPHY_ALBUMS} albums"
-            )
+        if len(albums) >= limit:
+            app_logger.warning(f"Discography truncated to {limit} albums")
             break
     return albums
 
 
-async def _flat_entries(page_url: str) -> list:
+def _entries_to_singles(entries: list, platform: str) -> list:
+    # One more than is used, so _list_releases can tell that some were left out.
+    return _entries_to_albums(entries, platform, _is_single_entry,
+                              settings.MAX_DISCOGRAPHY_ALBUMS + 1)
+
+
+def _list_releases(result: dict, albums: list, singles: list, more: bool = False) -> None:
+    """Albums first, so a long list of songs can't push one out."""
+    limit = settings.MAX_DISCOGRAPHY_ALBUMS
+    found = albums + singles
+    result['albums'] = found[:limit]
+    result['truncated'] = more or len(found) > limit
+
+
+async def _flat_entries(page_url: str, limit: int = 0) -> list:
     """Flat-extract a listing page. Returns [] instead of raising — a 404 on
     one candidate page just means we should try the next one."""
 
@@ -153,7 +181,8 @@ async def _flat_entries(page_url: str) -> list:
         'extract_flat': 'in_playlist',
         'skip_download': True,
         'socket_timeout': 30,
-        'playlistend': settings.MAX_DISCOGRAPHY_ALBUMS,
+        # One more than is used, to know when something was left out.
+        'playlistend': limit or settings.MAX_DISCOGRAPHY_ALBUMS + 1,
     }
 
     def _extract():
@@ -257,8 +286,6 @@ def _bandcamp_entries_from_html(page_url: str, page_html: str) -> list:
     on the classic "indexpage" layout it returns no entries at all, so the
     discography came back empty for those artists.
     """
-    from urllib.parse import urljoin
-
     try:
         titles = _bandcamp_titles(page_html)
     except Exception:
@@ -278,13 +305,60 @@ def _bandcamp_entries_from_html(page_url: str, page_html: str) -> list:
     return entries
 
 
-async def _enrich_bandcamp_titles(page_url: str, albums: list) -> None:
+_BC_SONG_PAGE_RE = re.compile(r'<meta property="og:type"\s+content="song"')
+_BC_PAGE_URL_RE = re.compile(r'<meta property="og:url"\s+content="([^"]+)"')
+
+
+def _bandcamp_singles(page_url: str, page_html: str, entries: list) -> list:
+    """Entries for the songs a band released on their own.
+
+    A band with one release has no list: its page is that release. yt-dlp then
+    reports the songs of that album, so a song only counts when the page lists
+    it as a release.
+    """
+    songs = [e for e in entries if _is_single_entry(e, 'bandcamp')]
+    if not page_html:
+        # Beside an album it was a list.
+        return songs if any(_is_album_entry(e, 'bandcamp') for e in entries) else []
+
+    listed = _bandcamp_titles(page_html)
+    found = [e for e in songs if _album_path(e['url']) in listed]
+    if not found:   # the classic layout, which yt-dlp can't read
+        found = [{'url': urljoin(page_url, path), 'title': title}
+                 for path, title in listed.items() if path.startswith('/track/')]
+    if not found and not listed and _BC_SONG_PAGE_RE.search(page_html):
+        own = _BC_PAGE_URL_RE.search(page_html)
+        found = [{'url': own.group(1)}] if own else []
+    return found
+
+
+_SOUNDCLOUD_SONGS = 500
+
+
+async def _soundcloud_singles(user_page: str, albums: list) -> list:
+    """Entries for the songs of an account that are on none of these albums."""
+    songs = await _flat_entries(f'{user_page}/tracks', _SOUNDCLOUD_SONGS)
+    if not songs:
+        return []
+    slots = asyncio.Semaphore(4)
+
+    async def songs_of(album: dict) -> list:
+        async with slots:
+            return await _flat_entries(album['url'], _SOUNDCLOUD_SONGS)
+
+    on_albums = {str(song.get('id'))
+                 for found in await asyncio.gather(*map(songs_of, albums))
+                 for song in found if song}
+    return [s for s in songs if s and str(s.get('id')) not in on_albums]
+
+
+async def _enrich_bandcamp_titles(page_url: str, albums: list, page_html: str = '') -> None:
     """Replace guessed slug titles with the real ones. Best-effort: on any
     failure the albums keep their slug titles and stay downloadable."""
     if not any(a['title_is_guess'] for a in albums):
         return
 
-    page_html = await _fetch_page(page_url)
+    page_html = page_html or await _fetch_page(page_url)
     if not page_html:
         return
 
@@ -306,7 +380,7 @@ async def _enrich_bandcamp_titles(page_url: str, albums: list) -> None:
 
 
 async def _spotify_discography(url: str, metadata: dict) -> dict:
-    """Albums by the artist behind a Spotify link, courtesy of MusicBrainz.
+    """Releases of the artist behind a Spotify link, courtesy of MusicBrainz.
 
     Spotify won't serve a back catalogue without a paid API key — /embed/artist
     returns ten top tracks and the artist page is an empty JS shell — so only
@@ -336,25 +410,31 @@ async def _spotify_discography(url: str, metadata: dict) -> dict:
         return cached
 
     try:
-        albums = await loop.run_in_executor(None, spotify.artist_discography, artist)
+        problems = []
+        albums = await loop.run_in_executor(
+            None, spotify.artist_discography, artist, problems)
     except Exception as e:
         app_logger.warning(f"MusicBrainz discography failed for {artist!r}: {e}")
         result['note'] = "Couldn't reach MusicBrainz to list this artist's albums."
         return result
 
-    result['albums'] = albums
+    _list_releases(result, [a for a in albums if not a.get('single')],
+                   [a for a in albums if a.get('single')])
     result['source_page'] = 'https://musicbrainz.org'
     if not albums:
         result['note'] = (
-            f"MusicBrainz doesn't list any albums for {artist}."
+            f"MusicBrainz doesn't list anything by {artist}."
         )
     else:
         result['note'] = (
-            "Album list from MusicBrainz — Spotify doesn't publish an artist's "
+            "List from MusicBrainz — Spotify doesn't publish an artist's "
             "releases without a paid key. Audio comes from YouTube."
         )
 
-    metadata_cache.set(cache_key, result, ttl=_CACHE_TTL)
+    if problems:
+        app_logger.warning(f"MusicBrainz list for {artist!r} is incomplete: {problems}")
+    else:
+        metadata_cache.set(cache_key, result, ttl=_CACHE_TTL)
     return result
 
 
@@ -363,10 +443,10 @@ async def resolve_discography(
     metadata: Optional[dict] = None,
     force_refresh: bool = False,
 ) -> dict:
-    """Every album by the artist behind `url`.
+    """Every album by the artist behind `url`, then the songs released alone.
 
-    Returns {'platform', 'artist', 'source_page', 'albums': [...]}. An empty
-    album list is a normal outcome (artist with one release, a platform whose
+    Returns {'platform', 'artist', 'source_page', 'albums': [...], 'truncated'}.
+    An empty list is a normal outcome (artist with one release, a platform whose
     listing page is private) — not an error.
     """
     metadata = metadata or {}
@@ -403,23 +483,33 @@ async def resolve_discography(
     for page in pages:
         entries = await _flat_entries(page)
         albums = _entries_to_albums(entries, platform)
-        if not albums and platform == 'bandcamp':
+        singles = []
+        if platform == 'bandcamp':
             page_html = await _fetch_page(page)
-            if page_html:
+            if not albums and page_html:
                 albums = _entries_to_albums(
                     _bandcamp_entries_from_html(page, page_html), platform
                 )
-        if albums:
-            if platform == 'bandcamp':
-                await _enrich_bandcamp_titles(page, albums)
+            try:
+                singles = _entries_to_singles(
+                    _bandcamp_singles(page, page_html, entries), platform)
+            except Exception as e:
+                app_logger.warning(f"Bandcamp singles not read (non-fatal): {e}")
+            if page_html:
+                await _enrich_bandcamp_titles(page, albums + singles, page_html)
+        elif platform == 'soundcloud' and (albums or page == pages[-1]):
+            singles = _entries_to_singles(
+                await _soundcloud_singles(page.rsplit('/', 1)[0], albums), platform)
+        if albums or singles:
             result['source_page'] = page
-            result['albums'] = albums
+            _list_releases(result, albums, singles,
+                           len(entries) > settings.MAX_DISCOGRAPHY_ALBUMS)
             break
 
     if not result['albums']:
         # Not cached: an empty listing is as likely a transient fetch failure
         # as a one-album artist, and caching it hid the discography for hours.
-        result['note'] = "No other albums found on this artist's page."
+        result['note'] = "Nothing else was found on this artist's page."
         return result
 
     metadata_cache.set(cache_key, result, ttl=_CACHE_TTL)

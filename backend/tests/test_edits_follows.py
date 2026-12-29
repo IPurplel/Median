@@ -135,6 +135,13 @@ def test_only_later_albums_are_new(page):
     assert asyncio.run(follows.check(f['id']))['new'] == []
 
 
+def test_a_single_is_not_announced_as_an_album(page):
+    page['albums'] = [_a('one')]
+    f = asyncio.run(follows.follow('https://x.bandcamp.com/album/one', 'bandcamp', 'X'))
+    page['albums'].append({**_a('alone'), 'single': True})
+    assert asyncio.run(follows.check(f['id']))['new'] == []
+
+
 def test_band_with_one_release_announces_its_second(page):
     f = asyncio.run(follows.follow('https://x.bandcamp.com/album/one?from=hp', 'bandcamp', 'X'))
     page['albums'] = [_a('one'), _a('two')]
