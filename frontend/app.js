@@ -698,7 +698,9 @@ function renderDiscography() {
 
 async function loadDiscography() {
   if (discoLoading) return;
-  const url = urlInput.value.trim();
+  // After an artist's link the field holds one release, which for a label can
+  // belong to another artist.
+  const url = currentMeta?.artist_page || urlInput.value.trim();
   if (!url) return;
 
   discoLoading = true;
@@ -706,14 +708,20 @@ async function loadDiscography() {
   $('#discography-list').classList.add('hidden');
   $('#discography-selectall').classList.add('hidden');
 
+  // An answer for a link that was replaced meanwhile is dropped.
+  const link = urlInput.value;
+  const replaced = () => urlInput.value !== link;
   try {
-    discography = await api('POST', '/api/discography', { url });
+    const found = await api('POST', '/api/discography', { url });
+    if (replaced()) return;
+    discography = found;
     renderDiscography();
   } catch (err) {
+    if (replaced()) return;
     discography = null;
     $('#discography-status').textContent = 'Lookup failed: ' + err.message;
   } finally {
-    discoLoading = false;
+    if (!replaced()) discoLoading = false;
   }
 }
 

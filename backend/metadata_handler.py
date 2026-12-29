@@ -69,10 +69,16 @@ async def _do_extract(url: str) -> Dict[str, Any]:
             if not albums:
                 return {"error": "Nothing was found on this page. Paste the "
                                  "link of one album or song instead."}
-            first = await _do_extract(albums[0]['url'])
+            # A release that can't be read shouldn't hide the others.
+            for release in albums[:3]:
+                first = await _do_extract(release['url'])
+                if 'error' not in first or '429' in first['error']:
+                    break
             if 'error' in first:
                 return first
-            metadata = {**first, 'use_url': albums[0]['url']}
+            # A label's first release can be on its band's own page, so the page
+            # to list is kept too.
+            metadata = {**first, 'use_url': release['url'], 'artist_page': url}
             metadata_cache.set(url, metadata)
             return metadata
 

@@ -28,6 +28,7 @@ Works with **YouTube**, **SoundCloud**, **Bandcamp** and **Spotify**\*, and runs
 | 🖼️ **Cover + Audio** | A video made from the cover art, for one song or a whole album. The cover is never enlarged. MP4 from a SoundCloud or Bandcamp link makes this video |
 | 📀 **Albums and playlists** | As separate songs, or merged into one file with chapters. Up to 8 songs at a time from SoundCloud and Bandcamp, 5 from YouTube and Spotify |
 | 🗂️ **Whole discography** | Every album and single by an artist from the link of any album or song. Pick the ones you want and get them in one ZIP, a folder for each |
+| 👥 **Artists you follow on Bandcamp** | Type your Bandcamp username and pick from the artists you follow there, each with its picture and genre. No password needed. Genres are looked up slowly, about one a second, and remembered |
 | 🟢 **Spotify links** | Songs, albums, playlists and artists, with Spotify's names, cover and track numbers. No account needed |
 | 🔗 **Several links** | A row for each link, with its own format and download button |
 
@@ -331,6 +332,8 @@ The full API is served at `/api/`. Key endpoints:
 | `POST` | `/api/validate` | Validate a URL and fetch metadata |
 | `POST` | `/api/download` | Queue a download |
 | `POST` | `/api/discography` | List every album and single by the artist behind a URL |
+| `POST` | `/api/bandcamp/following` | The artists a Bandcamp account follows: `{"user": "name"}`, with `"refresh": true` to ask again instead of using the saved list |
+| `POST` | `/api/bandcamp/genres` | Genres of up to 12 artists on that list: `{"user": "name", "ids": [582520458]}` |
 | `POST` | `/api/discography/download` | Queue one download per album, each in its own folder |
 | `GET` | `/api/discography/batches` | Batches still running or waiting to be collected |
 | `GET` | `/api/discography/batch/{id}` | Progress of one discography batch |

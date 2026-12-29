@@ -22,6 +22,7 @@ from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from pydantic import BaseModel, Field, field_validator, model_validator
 
 from backend import follows
+from backend.discography import SiteBusy
 from backend.config import settings, validate_settings
 from backend.db_models import init_db, get_db, row_to_dict
 from backend.logger import app_logger
@@ -232,6 +233,11 @@ app.add_middleware(_UploadSizeLimit)
 _MUTATING_METHODS = frozenset({'POST', 'PUT', 'PATCH', 'DELETE'})
 
 
+@app.exception_handler(SiteBusy)
+async def site_busy(_request: Request, exc: SiteBusy):
+    return JSONResponse({'detail': str(exc)}, status_code=429)
+
+
 @app.middleware('http')
 async def _require_token_for_mutations(request: Request, call_next):
     if _API_TOKEN and request.method in _MUTATING_METHODS \
@@ -408,6 +414,16 @@ class DiscographyRequest(BaseModel):
         if len(v) > settings.MAX_URL_LENGTH:
             raise ValueError(f"URL exceeds maximum length of {settings.MAX_URL_LENGTH}")
         return v
+
+
+class BandcampFollowingRequest(BaseModel):
+    user: str
+    refresh: bool = False
+
+
+class BandcampGenresRequest(BaseModel):
+    user: str
+    ids: List[int]
 
 
 class DiscographyAlbum(BaseModel):
@@ -871,6 +887,37 @@ async def discography(req: DiscographyRequest, request: Request):
     if not result.get('artist'):
         result['artist'] = meta.get('artist', '')
     return result
+
+
+@app.post("/api/bandcamp/following")
+async def bandcamp_following(req: BandcampFollowingRequest, request: Request):
+    """The artists a Bandcamp account follows, newest first."""
+    if not _rate_check(_get_client_ip(request), limit=_RL_LIMIT, window=_RL_WINDOW):
+        raise HTTPException(429, "Too many requests — please wait before trying again")
+    from backend.bandcamp_fan import FanError, following
+    try:
+        return await following(req.user, req.refresh)
+    except FanError as e:
+        raise HTTPException(e.status, str(e))
+
+
+@app.post("/api/bandcamp/genres")
+async def bandcamp_genres(req: BandcampGenresRequest, request: Request):
+    """Genres of a few artists on that list, asked for as it is scrolled."""
+    # Counted on its own: many small requests are normal here, and Bandcamp
+    # is asked at the same slow pace however many come in.
+    if not _rate_check(f"genres:{_get_client_ip(request)}", limit=180, window=60):
+        raise HTTPException(429, "Too many requests — please wait before trying again")
+    from backend.bandcamp_fan import FanError, genres
+    # The next message is the client leaving. request.is_disconnected() never
+    # sees it behind the middleware above.
+    left = asyncio.create_task(request.receive())
+    try:
+        return await genres(req.user, req.ids, left.done)
+    except FanError as e:
+        raise HTTPException(e.status, str(e))
+    finally:
+        left.cancel()
 
 
 @app.post("/api/discography/download", dependencies=[Depends(require_token)])

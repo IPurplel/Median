@@ -75,7 +75,7 @@ def test_an_update_cut_off_by_a_reboot_can_be_tried_again(folder, monkeypatch):
 # ── the updater ──────────────────────────────────────────────────────────────
 
 # Knows one container. "bad" in the code makes a version that doesn't start,
-# "broken" one that can't be built.
+# "broken" one that can't be built. A commit's own name can hold "bad" too.
 DOCKER = r'''#!/usr/bin/env bash
 S="$DOCKER_STATE"; echo "$*" >> "$S/log"
 case "$*" in
@@ -85,7 +85,7 @@ case "$*" in
   "image inspect -f {{.Id}} app:previous") cat "$S/app:previous" 2>/dev/null || exit 1 ;;
   "tag "*) if [ -f "$S/$2" ]; then v=$(cat "$S/$2"); else v="$2"; fi; echo "$v" > "$S/$3" ;;
   "compose build"*) grep -q broken code && exit 1; echo "$GIT_COMMIT-$(cat code)" > "$S/app" ;;
-  "compose up"*) cp "$S/app" "$S/running"; ! grep -q bad "$S/running" ;;
+  "compose up"*) cp "$S/app" "$S/running"; ! grep -q -- '-bad$' "$S/running" ;;
   "compose exec -T median python -") cat > /dev/null ;;
   "compose exec -T nginx wget"*) echo "{\"build\":\"$(cut -d- -f1 "$S/running")\"}" ;;
 esac

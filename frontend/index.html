@@ -120,6 +120,38 @@
         </div>
       </section>
 
+      <!-- YOUR BANDCAMP ARTISTS -->
+      <section class="panel-section full-width" id="artists-panel">
+        <div class="panel-header collapsed" data-panel="artists">
+          <svg viewBox="0 0 20 20" fill="currentColor"><path d="M13 6a3 3 0 11-6 0 3 3 0 016 0zM18 8a2 2 0 11-4 0 2 2 0 014 0zM14 15a4 4 0 00-8 0v3h8v-3zM6 8a2 2 0 11-4 0 2 2 0 014 0zM16 18v-3a5.972 5.972 0 00-.75-2.906A3.005 3.005 0 0119 15v3h-3zM4.75 12.094A5.973 5.973 0 004 15v3H1v-3a3 3 0 013.75-2.906z"/></svg>
+          Your Bandcamp artists
+          <svg class="chevron" viewBox="0 0 20 20" fill="currentColor"><path fill-rule="evenodd" d="M5.293 7.293a1 1 0 011.414 0L10 10.586l3.293-3.293a1 1 0 111.414 1.414l-4 4a1 1 0 01-1.414 0l-4-4a1 1 0 010-1.414z" clip-rule="evenodd"/></svg>
+        </div>
+        <div class="panel-body" id="artists-body">
+          <form id="artists-form">
+            <label class="row-label" for="artists-user">Bandcamp username</label>
+            <div class="url-input-row">
+              <input type="text" class="url-input link-input" id="artists-user" placeholder="Username or profile link"
+                     autocomplete="off" autocapitalize="none" spellcheck="false">
+              <button type="submit" class="link-download" id="artists-show">Show artists</button>
+            </div>
+          </form>
+          <div class="artists-line">
+            <span class="link-note" id="artists-status" aria-live="polite"></span>
+            <button type="button" class="link-btn hidden" id="artists-refresh">Refresh</button>
+          </div>
+          <div class="artists-tools hidden" id="artists-tools">
+            <input type="text" class="url-input" id="artists-filter" placeholder="Find an artist"
+                   aria-label="Find an artist by name" dir="auto" autocomplete="off" spellcheck="false">
+            <select class="bitrate-select" id="artists-sort" aria-label="Sort artists">
+              <option value="newest">Newest</option>
+              <option value="name">A to Z</option>
+            </select>
+          </div>
+          <div class="artists-list hidden" id="artists-list" role="group" aria-label="Artists you follow on Bandcamp"></div>
+        </div>
+      </section>
+
       <!-- METADATA PANEL (shown after validation) -->
       <section class="meta-section hidden" id="meta-section">
         <div class="meta-card">
@@ -578,6 +610,7 @@
           <div class="step-num">11</div>
           <div class="step-content">
             <strong>History, queue &amp; themes</strong>
+            <p><em>Your Bandcamp artists</em> lists the artists your Bandcamp account follows. Type your username once, find an artist by name and press it: the preview opens with all of their albums and singles ticked, ready to download. This list is separate from <em>Followed artists</em>, which is Median’s own.</p>
             <p><em>Follow this artist</em> on a Bandcamp preview adds the band to <em>Followed artists</em>. Median looks for new albums every few hours and tells you. Turn on <em>Download new albums</em> for a band and they are also downloaded by themselves, with the choices the form has at that moment, and kept until you delete them.</p>
             <p>▶ plays a finished download on this page, and an album plays song after song. If the server restarts in the middle of a download, it carries on by itself when it is back.</p>
             <p>If a download fails, <em>Retry</em> runs it again with the same options. The bell button tells you when a download finishes, even from another tab. The <em>History</em> panel lists past downloads — a ⬇ button appears next to a song's name while its file is still on the server, so you can grab it again. The sun/moon button switches dark/light mode, and the palette button next to it cycles through six extra color themes — one click per theme, wrapping back to the original at the end.</p>
@@ -613,6 +646,7 @@
   <script src="/components/links.js"></script>
   <script src="/components/edit.js"></script>
   <script src="/components/follows.js"></script>
+  <script src="/components/following.js"></script>
   <script src="/components/status.js"></script>
   <script src="/components/player.js"></script>
   <script src="/components/versions.js"></script>

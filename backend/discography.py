@@ -12,6 +12,7 @@ happens per album inside the download queue.
 """
 import asyncio
 import re
+import time
 from typing import Optional
 from urllib.parse import parse_qs, urlencode, urljoin, urlparse, urlunparse
 
@@ -260,9 +261,26 @@ def _bandcamp_titles(page_html: str) -> dict:
     return titles
 
 
+class SiteBusy(Exception):
+    """Bandcamp refuses requests from this address for a while (HTTP 429)."""
+
+    def __init__(self):
+        super().__init__("Bandcamp is refusing requests for now. "
+                         "Wait a few minutes, then try again.")
+
+
+_BUSY_SECONDS = 5 * 60
+_busy_until = 0.0   # time.monotonic(); asking again sooner makes it last longer
+
+
 async def _fetch_page(page_url: str) -> str:
-    """GET a page's HTML, or '' on any failure."""
+    """GET a page's HTML, or '' on any failure but a refusal."""
+    import urllib.error
     import urllib.request
+    global _busy_until
+
+    if time.monotonic() < _busy_until:
+        raise SiteBusy()
 
     def _fetch():
         try:
@@ -271,12 +289,21 @@ async def _fetch_page(page_url: str) -> str:
             )
             with urllib.request.urlopen(req, timeout=20) as resp:
                 return resp.read().decode('utf-8', 'replace')
+        except urllib.error.HTTPError as exc:
+            if exc.code == 429:
+                raise SiteBusy()
+            app_logger.debug(f"Bandcamp page fetch failed for {page_url}: {exc}")
+            return ''
         except Exception as exc:
             app_logger.debug(f"Bandcamp page fetch failed for {page_url}: {exc}")
             return ''
 
     loop = asyncio.get_running_loop()
-    return await loop.run_in_executor(None, _fetch)
+    try:
+        return await loop.run_in_executor(None, _fetch)
+    except SiteBusy:
+        _busy_until = time.monotonic() + _BUSY_SECONDS
+        raise
 
 
 def _bandcamp_entries_from_html(page_url: str, page_html: str) -> list:
@@ -328,7 +355,8 @@ def _bandcamp_singles(page_url: str, page_html: str, entries: list) -> list:
                  for path, title in listed.items() if path.startswith('/track/')]
     if not found and not listed and _BC_SONG_PAGE_RE.search(page_html):
         own = _BC_PAGE_URL_RE.search(page_html)
-        found = [{'url': own.group(1)}] if own else []
+        # Its address may be on the band's own domain, which validate_url refuses.
+        found = [{'url': urljoin(page_url, urlparse(own.group(1)).path)}] if own else []
     return found
 
 
@@ -481,11 +509,12 @@ async def resolve_discography(
     }
 
     for page in pages:
+        # First, since only this read says when Bandcamp refuses.
+        page_html = await _fetch_page(page) if platform == 'bandcamp' else ''
         entries = await _flat_entries(page)
         albums = _entries_to_albums(entries, platform)
         singles = []
         if platform == 'bandcamp':
-            page_html = await _fetch_page(page)
             if not albums and page_html:
                 albums = _entries_to_albums(
                     _bandcamp_entries_from_html(page, page_html), platform
