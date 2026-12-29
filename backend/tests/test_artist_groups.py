@@ -1,6 +1,8 @@
 """Several Bandcamp artists chosen at once. No network, no real downloads."""
 import asyncio
+import io
 import json
+import zipfile
 from collections import namedtuple
 
 import pytest
@@ -284,11 +286,118 @@ def test_a_batch_that_may_be_retried_is_not_finished(site):
     client = TestClient(app_module.app)
 
     def done():
-        return (client.get(f'/api/discography/batch/{batch}').json()['all_done'],
-                client.get('/api/discography/batches').json()['batches'][0]['all_done'])
-    assert done() == (True, True)
+        return client.get(f'/api/discography/batch/{batch}').json()['all_done']
+    assert done()
     _sql("UPDATE artist_queue SET state = 'downloading'")
-    assert done() == (False, False)
+    assert not done()
+
+
+# ── One zip for all of them ───────────────────────────────────────────────────
+
+@pytest.fixture
+def saved(site, tmp_path, monkeypatch):
+    """Downloads leave a folder with one song."""
+    monkeypatch.setattr(app_module.settings, 'UPLOAD_FOLDER', str(tmp_path))
+    enqueue = site.enqueue
+
+    async def with_files(params):
+        n = await enqueue(params)
+        folder = tmp_path / f"{params['metadata']['artist']} - {n}"
+        folder.mkdir()
+        (folder / '001 - Someone - Song.mp3').write_bytes(b'abc')
+        _sql("UPDATE downloads SET file_path = ?, file_size = 3, album = title, is_playlist = 1, "
+             "platform = 'bandcamp' WHERE id = ?", str(folder), n)
+        return n
+    monkeypatch.setattr(queue_manager, 'enqueue_download', with_files)
+    return site
+
+
+def _zip(status=200):
+    r = TestClient(app_module.app).get('/api/bandcamp/artists/file')
+    assert r.status_code == status
+    if status == 200:
+        return r, zipfile.ZipFile(io.BytesIO(r.content))
+
+
+def test_one_zip_has_a_folder_for_every_artist(saved):
+    _run(_artist(1), _artist(2))
+    assert groups.status()['ready'] == {'artists': 2, 'size': 12}
+    # No card of its own for each artist.
+    assert TestClient(app_module.app).get('/api/discography/batches').json() == {'batches': []}
+    r, z = _zip()
+    assert '2 Bandcamp artists.zip' in r.headers['content-disposition']
+    assert sorted(z.namelist()) == [
+        'Band 1/Band 1 one/Song.mp3', 'Band 1/Band 1 two/Song.mp3',
+        'Band 2/Band 2 one/Song.mp3', 'Band 2/Band 2 two/Song.mp3']
+    assert groups.status()['ready'] == {'artists': 0, 'size': 0}
+    _zip(404)
+
+
+def test_the_next_zip_has_only_what_came_after(saved):
+    _run(_artist(1), _artist(2))
+    _sql("UPDATE artist_queue SET state = 'downloading' WHERE name = 'Band 2'")
+    r, z = _zip()
+    assert 'Band 1.zip' in r.headers['content-disposition']
+    assert {n.split('/')[0] for n in z.namelist()} == {'Band 1'}
+    assert groups.status()['releases'] == {'total': 2, 'finished': 2}
+    _sql("UPDATE artist_queue SET state = 'done'")
+    assert {n.split('/')[0] for n in _zip()[1].namelist()} == {'Band 2'}
+
+
+def test_artists_with_the_same_name_keep_their_own_folder(saved):
+    _run(_artist(1), {'url': 'https://other.bandcamp.com/music', 'name': 'band 1'})
+    assert {n.split('/')[0] for n in _zip()[1].namelist()} == {'Band 1', 'band 1 (2)'}
+
+
+def test_a_name_in_another_script(saved):
+    _run({'url': 'https://a.bandcamp.com/music', 'name': 'أحمد فكرون'})
+    r, z = _zip()
+    assert all(n.startswith('أحمد فكرون/') for n in z.namelist())
+
+
+def test_what_failed_is_listed_and_can_still_be_tried_again(saved):
+    saved.ends = {'Band 1 two': ['This album is private'],
+                  'Band 2 two': [queue_manager.DISK_IS_LOW]}
+    saved.free = 50
+    _run(_artist(1), _artist(3))
+    assert groups.status()['problems'] == [
+        {'artist': 'Band 1', 'note': "1 release couldn't be downloaded."}]
+    note = _zip()[1].read('MISSING ALBUMS.txt').decode()
+    assert 'Band 1: Band 1 two' in note and 'private' in note
+    left = _sql("SELECT title FROM downloads WHERE collected_at IS NULL")
+    assert [r['title'] for r in left] == ['Band 1 two']
+
+
+def test_saving_the_zip_makes_room_and_the_run_goes_on(saved):
+    _run(_artist(1))
+    saved.free = 4
+    _run(_artist(2))
+    assert groups.status()['paused'] and groups.status()['ready']['artists'] == 1
+    _zip()
+    _sql("UPDATE downloads SET collected_at = datetime('now', '-1 hour')")
+
+    async def clean(free):
+        saved.free = free
+        await scheduler.cleanup_collected_batches()
+        if groups._worker and not groups._worker.done():
+            await asyncio.wait_for(groups._worker, 20)
+    asyncio.run(clean(50))
+    assert _states() == ['done', 'done']
+    assert groups.status()['ready']['artists'] == 1
+    assert {n.split('/')[0] for n in _zip()[1].namelist()} == {'Band 2'}
+
+
+def test_a_pause_for_another_reason_waits_for_continue(site):
+    _run(_artist(1))
+    _sql("UPDATE artist_queue SET state = 'paused', note = 'Bandcamp keeps refusing requests.'")
+    groups.room_made()
+    assert _states() == ['paused']
+
+
+def test_a_paused_run_keeps_its_files(site):
+    _run(_artist(1))
+    _sql("UPDATE artist_queue SET updated_at = datetime('now', '-30 days'), state = 'paused'")
+    assert groups.keeps(site.jobs[0]['batch_id'])
 
 
 def test_the_page_can_start_and_steer_it(site, monkeypatch):

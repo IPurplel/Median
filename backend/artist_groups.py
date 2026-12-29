@@ -6,11 +6,13 @@ and leaves time to see that the disk is filling up. It all lives in the
 database, so it carries on after a restart and needs no page open.
 
 Every artist's releases are one batch, like "Download everything by this
-artist", with a zip of its own.
+artist", but one zip holds all the artists that are ready, a folder for each. It
+can be saved during a run too: the next one then has only what came after.
 """
 import asyncio
 import json
 import uuid
+from collections import Counter
 from datetime import datetime, timedelta, timezone
 from typing import Optional
 
@@ -29,8 +31,9 @@ _HOLD_HOURS = 24         # a long run ends when nobody is looking
 # batch was cut off by a full disk.
 _OPEN = "('waiting', 'paused', 'downloading')"
 
-_DISK_NOTE = ('The disk is almost full. Save the finished artists, or delete downloads '
-              'you no longer need, then press Continue.')
+_DISK_FULL = 'The disk is almost full.'
+_DISK_NOTE = (f'{_DISK_FULL} Save the zip: a few minutes later its files are removed here and '
+              'Median goes on by itself. Or delete other downloads and press Continue.')
 
 _worker: Optional[asyncio.Task] = None
 _cooling = False         # waiting for Bandcamp to accept requests again
@@ -113,6 +116,39 @@ def go_on() -> int:
     return changed
 
 
+def room_made():
+    """Files were removed: go on, if the disk was what stopped the run."""
+    from backend.queue_manager import disk_is_low
+    if (_query("SELECT 1 FROM artist_queue WHERE state = 'paused' AND note LIKE ? LIMIT 1",
+               f'{_DISK_FULL}%') and not disk_is_low()):
+        go_on()
+
+
+def ready(columns: str = 'd.*, q.name AS artist_name') -> list:
+    """The downloaded releases nobody saved yet, artist by artist. An artist
+    still downloading isn't among them."""
+    return _query(f"SELECT {columns} FROM artist_queue q "
+                  "JOIN downloads d ON d.batch_id = q.batch_id "
+                  "WHERE q.state != 'downloading' AND d.status = 'completed' "
+                  "AND d.collected_at IS NULL ORDER BY q.id, d.created_at")
+
+
+def failed() -> list:
+    """The releases that couldn't be downloaded. Those the disk had no room for
+    are left out, since they are tried again."""
+    from backend.queue_manager import DISK_IS_LOW
+    return _query("SELECT d.*, q.name AS artist_name, q.run_id FROM artist_queue q "
+                  "JOIN downloads d ON d.batch_id = q.batch_id "
+                  "WHERE q.state != 'downloading' AND d.status IN ('error', 'cancelled') "
+                  "AND COALESCE(d.error_message, '') != ? ORDER BY q.id, d.created_at", DISK_IS_LOW)
+
+
+def batch_ids() -> set:
+    """The batches that belong to the one zip, not to a card of their own."""
+    return {r['batch_id'] for r in _query(
+        "SELECT batch_id FROM artist_queue WHERE batch_id IS NOT NULL")}
+
+
 def status() -> dict:
     """The run going on, or the last one."""
     rows = _query("SELECT * FROM artist_queue WHERE run_id = "
@@ -121,6 +157,15 @@ def status() -> dict:
              for state in ('waiting', 'paused', 'downloading', 'done', 'failed')}
     paused = [r for r in rows if r['state'] == 'paused']
     note = (paused[0]['note'] or '') if paused else ''
+    running = [j['status'] for j in _query(
+        "SELECT d.status FROM artist_queue q JOIN downloads d ON d.batch_id = q.batch_id "
+        "WHERE q.state = 'downloading'")]
+    saveable = ready('d.batch_id, d.file_size')
+    problems = [{'artist': r['name'], 'note': r['note']}
+                for r in rows if r['note'] and r['state'] != 'paused']
+    lost = Counter(r['artist_name'] for r in failed() if r['status'] == 'error' and r['run_id'] == rows[0]['run_id'])
+    problems += [{'artist': name, 'note': f"{n} release{'s' if n > 1 else ''} couldn't be downloaded."}
+                 for name, n in lost.items()]
     if not paused and _cooling:
         note = 'Bandcamp is refusing requests for now. Median waits a few minutes and goes on by itself.'
     return {
@@ -131,11 +176,11 @@ def status() -> dict:
         'finished': count['done'] + count['failed'],
         'left': count['waiting'] + count['paused'],
         'now': [r['name'] for r in rows if r['state'] == 'downloading'],
-        'batches': [{'batch_id': r['batch_id'], 'artist': r['name'], 'total': r['releases'],
-                     'open': r['state'] == 'downloading'}
-                    for r in rows if r['batch_id']],
-        'problems': [{'artist': r['name'], 'note': r['note']}
-                     for r in rows if r['note'] and r['state'] != 'paused'],
+        'releases': {'total': len(running),
+                     'finished': sum(s not in ('pending', 'queued', 'downloading') for s in running)},
+        'ready': {'artists': len({r['batch_id'] for r in saveable}),
+                  'size': sum(r['file_size'] or 0 for r in saveable)},
+        'problems': problems,
     }
 
 
@@ -149,10 +194,11 @@ def unsettled() -> set:
 
 def keeps(batch_id: str) -> bool:
     """Whether cleanup should leave this artist's files: until a day after the
-    whole run, whose first artists finish hours before the last."""
+    whole run, whose first artists finish hours before the last. A paused run
+    isn't over."""
     rows = _query("SELECT state, updated_at FROM artist_queue WHERE run_id = "
                   "(SELECT run_id FROM artist_queue WHERE batch_id = ?)", batch_id)
-    if any(r['state'] in ('waiting', 'downloading') for r in rows):
+    if any(r['state'] in ('waiting', 'paused', 'downloading') for r in rows):
         return True
     since = (datetime.now(timezone.utc) - timedelta(hours=_HOLD_HOURS)).strftime('%Y-%m-%d %H:%M:%S')
     return any(r['updated_at'] > since for r in rows)

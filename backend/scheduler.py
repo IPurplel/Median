@@ -131,6 +131,7 @@ async def cleanup_collected_batches():
                 f"Collected-batch cleanup: removed {deleted} album(s) "
                 f"across {len(batches)} batch(es)"
             )
+            artist_groups.room_made()
     except Exception as e:
         app_logger.error(f"Collected-batch cleanup error: {e}")
     finally:

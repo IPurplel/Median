@@ -1273,16 +1273,11 @@ async function restoreBatches() {
   if (!batches.length) return;
 
   activeSection.classList.remove('hidden');
-  batches.forEach(trackBatch);
-}
-
-// Show a batch this page didn't start, unless it is there already.
-function trackBatch(b) {
-  if ($(`#batch-${b.batch_id}`)) return;
-  activeSection.classList.remove('hidden');
-  _batchBanner(b.batch_id, b.artist, b.total);
-  if (b.all_done) finishBatch(b.batch_id);
-  else pollBatchSummary(b.batch_id);
+  batches.forEach((b) => {
+    _batchBanner(b.batch_id, b.artist, b.total);
+    if (b.all_done) finishBatch(b.batch_id);
+    else pollBatchSummary(b.batch_id);
+  });
 }
 
 // Used for restored batches, where the per-album cards aren't on the page —

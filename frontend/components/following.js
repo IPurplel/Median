@@ -360,11 +360,11 @@
     }
   }
 
-  // The run has a card of its own above the artists' zips. The server works
-  // through the list, so the card only follows.
+  // The run has one card, with the zip of every artist that is ready. The server
+  // works through the list, so the card only follows.
   let runCard = null;
   let runTimer = null;
-  const zips = new Map();   // artists whose zip card was shown → still downloading then
+  let wasRunning = false;
 
   function showRun(run) {
     clearTimeout(runTimer);
@@ -377,6 +377,7 @@
         <div class="batch-status" aria-live="polite"></div>
         <ul class="artists-problems hidden"></ul>
         <div class="artists-run-actions">
+          <a class="dl-btn batch-dl-btn" href="/api/bandcamp/artists/file" download></a>
           <button type="button" class="dl-btn" data-act="continue">Continue</button>
           <button type="button" class="dl-btn" data-act="stop">Cancel the rest</button>
         </div>`;
@@ -389,22 +390,26 @@
       });
     }
     const running = run.active || run.paused;
-    (run.batches || []).forEach((b) => {
-      const before = zips.get(b.batch_id);
-      zips.set(b.batch_id, b.open);
-      // Going on after a pause: its card is made anew.
-      if (before === false && b.open) $(`#batch-${b.batch_id}`)?.remove();
-      if (before === undefined || (!before && b.open)) trackBatch(b);
-    });
     if (activeList.firstElementChild !== runCard) activeList.prepend(runCard);
     activeSection.classList.remove('hidden');
 
+    const { ready, releases } = run;
+    const names = run.now.length > 3
+      ? `${run.now.slice(0, 3).join(', ')} and ${run.now.length - 3} more` : run.now.join(', ');
     runCard.querySelector('.batch-title').textContent = running
       ? `${run.finished} of ${countOf(run.total, 'artist')} finished`
       : `${countOf(run.total, 'artist')} finished`;
     runCard.querySelector('.batch-status').textContent = run.note
-      || (run.now?.length ? `Downloading ${run.now.join(', ')}`
-        : (running ? 'Reading the next artist’s page…' : 'Each artist has a zip below.'));
+      || (names ? `Downloading ${names}: ${releases.finished} of ${countOf(releases.total, 'release')}`
+        : (running ? 'Reading the next artist’s page…'
+          : (ready.artists ? 'Ready to save.' : 'Nothing left to save.')));
+    const zip = runCard.querySelector('.batch-dl-btn');
+    zip.textContent = `⬇ Download ${countOf(ready.artists, 'artist')} as one zip · ${fmtSize(ready.size)}`;
+    zip.classList.toggle('hidden', !ready.artists);
+    if (wasRunning && !running) {
+      browserNotify('All artists finished', `${countOf(ready.artists, 'artist')} ready to save`, 'artists-run');
+    }
+    wasRunning = running;
     const problems = runCard.querySelector('ul');
     problems.replaceChildren(...(run.problems || []).map((p) => {
       const li = document.createElement('li');
@@ -414,7 +419,8 @@
     problems.classList.toggle('hidden', !run.problems?.length);
     runCard.querySelector('[data-act=continue]').classList.toggle('hidden', !run.paused);
     runCard.querySelector('[data-act=stop]').classList.toggle('hidden', !run.left);
-    if (run.active) runTimer = setTimeout(followRun, 3000);
+    // Slower while nothing downloads: the zip may be saved, or a full disk emptied.
+    if (running || ready.artists) runTimer = setTimeout(followRun, run.active ? 3000 : 10000);
   }
 
   async function followRun() {
@@ -472,11 +478,8 @@
   nameInput.value = storageGet(USER_KEY, '');
   say(HINT);
 
-  // Left running by an earlier visit.
+  // Left running, or not saved yet, by an earlier visit.
   api('GET', '/api/bandcamp/artists').then((run) => {
-    if (runCard || !(run.active || run.paused)) return;
-    // The finished ones are put back with every other batch, if still there.
-    run.batches.filter((b) => !b.open).forEach((b) => zips.set(b.batch_id, false));
-    showRun(run);
+    if (!runCard && (run.active || run.paused || run.ready.artists)) showRun(run);
   }).catch(() => {});
 })();

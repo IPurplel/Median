@@ -1345,7 +1345,8 @@ async def discography_batches():
     finally:
         db.close()
 
-    unsettled = artist_groups.unsettled()
+    # Artists chosen together share one zip, offered in their own card.
+    grouped = artist_groups.batch_ids()
     return {'batches': [{
         'batch_id': r['batch_id'],
         'artist': r['artist'] or '',
@@ -1353,9 +1354,9 @@ async def discography_batches():
         'completed': r['completed'],
         'failed': r['total'] - r['completed'] - r['running'],
         'in_progress': r['running'],
-        'all_done': r['running'] == 0 and r['batch_id'] not in unsettled,
+        'all_done': r['running'] == 0,
         'total_size': r['total_size'] or 0,
-    } for r in rows]}
+    } for r in rows if r['batch_id'] not in grouped]}
 
 
 @app.get("/api/discography/batch/{batch_id}")
@@ -1489,22 +1490,64 @@ def _album_zip_entries(row, folder: str) -> list:
 async def get_batch_file(batch_id: str):
     """Every finished album of a batch as one zip, a folder per album.
 
-    Streamed as it is built. Albums that failed are listed in a README inside
-    the archive rather than silently omitted.
+    Albums that failed are listed in a README inside the archive rather than
+    silently omitted.
     """
-    import zipfile
+    from backend.utils.validators import sanitize_filename
 
     rows = _batch_rows(batch_id)
     completed = [r for r in rows if r['status'] == 'completed']
     if not completed:
         raise HTTPException(404, "No completed albums in this batch yet")
 
+    # Just the band name — the folders inside already say what it is, so any
+    # extra wording only gets in the way when filing it away.
+    artist = sanitize_filename(rows[0]['artist'] or '') or 'Discography'
+    return _albums_zip(completed, _album_folders(completed), f"{artist}.zip",
+                       [r for r in rows if r['status'] != 'completed'], [r['id'] for r in rows])
+
+
+@app.get("/api/bandcamp/artists/file")
+async def get_artists_file():
+    """Every artist that is ready as one zip: a folder per artist, and in it a
+    folder per album."""
+    from backend.utils.validators import sanitize_filename
+
+    completed = artist_groups.ready()
+    if not completed:
+        raise HTTPException(404, "No artist is ready to save yet")
+
+    artists = {}
+    for row in completed:
+        artists.setdefault(row['batch_id'], []).append(row)
+    folders, taken = {}, set()
+    for rows in artists.values():
+        name = folder = sanitize_filename(rows[0]['artist_name'] or '') or 'Artist'
+        n = 1
+        while folder.casefold() in taken:   # two artists can share a name
+            n += 1
+            folder = f'{name} ({n})'
+        taken.add(folder.casefold())
+        folders.update({i: f'{folder}/{album}' for i, album in _album_folders(rows).items()})
+
+    name = folder if len(artists) == 1 else f'{len(artists)} Bandcamp artists'
+    return _albums_zip(completed, folders, f'{name}.zip',
+                       [r for r in artist_groups.failed() if r['batch_id'] in artists],
+                       # A failed release can still be tried again, so it isn't put away.
+                       [r['id'] for r in completed])
+
+
+def _albums_zip(completed: list, folders: dict, zip_name: str, failed: list,
+                collected: list) -> StreamingResponse:
+    """The finished albums as one zip, streamed as it is built. The `collected`
+    ids are removed from the server shortly after it was saved."""
+    import zipfile
+
     # Grouped by album rather than one flat list, so each folder's description.md
     # can be written into it — a whole-discography download asks for the option
     # once and expects it applied to every album, not just the ones fetched
     # individually.
     plan, included = [], []
-    folders = _album_folders(completed)
     for row in completed:
         album_entries = _album_zip_entries(row, folders[row['id']])
         if album_entries:
@@ -1514,17 +1557,13 @@ async def get_batch_file(batch_id: str):
     if not plan:
         raise HTTPException(410, "Album files have been cleaned up — please download again.")
 
+    several = len({r['batch_id'] for r in completed}) > 1
     missing = [
+        f"{(r['artist'] or '') + ': ' if several else ''}"
         f"{r['album'] or r['title'] or 'Album'} — {r['status']}"
         f"{': ' + _short_error(r['error_message']) if r['error_message'] else ''}"
-        for r in rows if r['status'] != 'completed'
+        for r in failed
     ]
-
-    from backend.utils.validators import sanitize_filename
-    # Just the band name — the folders inside already say what it is, so any
-    # extra wording only gets in the way when filing it away.
-    artist = sanitize_filename(rows[0]['artist'] or '') or 'Discography'
-    zip_name = f"{artist}.zip"
 
     async def stream():
         loop = asyncio.get_running_loop()
@@ -1622,39 +1661,39 @@ async def get_batch_file(batch_id: str):
 
         # Only reached once the whole archive has been written to the client —
         # a cancelled download leaves the batch untouched and collectable.
-        await loop.run_in_executor(None, _mark_batch_collected, batch_id)
+        await loop.run_in_executor(None, _mark_collected, collected)
 
     app_logger.info(
-        f"Streaming batch zip [{batch_id[:8]}]: {len(included)} album(s), "
+        f"Streaming zip: {len(included)} album(s), "
         f"{len(missing)} missing"
     )
     return StreamingResponse(
         stream(),
         media_type="application/zip",
-        headers={"Content-Disposition": f'attachment; filename="{zip_name}"'},
+        headers=_attachment(zip_name),
     )
 
 
-def _mark_batch_collected(batch_id: str):
-    """Stamp a batch as collected so the short-timer sweep can reclaim it.
+def _mark_collected(ids: list):
+    """Stamp albums as collected so the short-timer sweep can reclaim them.
 
-    The keep flag deliberately stays set: it hands the batch to the dedicated
+    The keep flag deliberately stays set: it hands them to the dedicated
     collected-batch job rather than the normal retention sweep, so the delay is
     the configured few minutes instead of whenever the next hourly pass lands.
     """
     db = get_db()
     try:
-        db.execute(
-            "UPDATE downloads SET collected_at = datetime('now') WHERE batch_id = ?",
-            (batch_id,)
+        db.executemany(
+            "UPDATE downloads SET collected_at = datetime('now') WHERE id = ?",
+            [(i,) for i in ids]
         )
         db.commit()
         app_logger.info(
-            f"Batch {batch_id[:8]} collected — files removed in "
+            f"{len(ids)} album(s) collected — files removed in "
             f"{settings.BATCH_DELETE_MINUTES} min"
         )
     except Exception as e:
-        app_logger.warning(f"Could not mark batch {batch_id} collected: {e}")
+        app_logger.warning(f"Could not mark the saved albums as collected: {e}")
     finally:
         db.close()
 
