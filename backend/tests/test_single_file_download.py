@@ -7,6 +7,7 @@ temporary SQLite database — no network. Run with:
     py -3 -m pytest backend/tests/test_single_file_download.py
 """
 import io
+import os
 import uuid
 import zipfile
 
@@ -103,7 +104,40 @@ def test_separate_track_album_still_gets_a_zip(client, env):
     assert r.status_code == 200
     assert '.zip' in r.headers['content-disposition']
     names = zipfile.ZipFile(io.BytesIO(r.content)).namelist()
-    assert sorted(names) == ['001 - First.mp3', '002 - Second.mp3']
+    assert names == ['First.mp3', 'Second.mp3']
+
+
+def _zip_of(client, env, files, **kw):
+    """The ZIP of an album folder holding these files, oldest first."""
+    folder = env['album'].parent / 'Files'
+    folder.mkdir()
+    for age, name in enumerate(files):
+        (folder / name).write_bytes(name.encode())
+        os.utime(folder / name, (1_700_000_000 + age, 1_700_000_000 + age))
+    did = env['add'](file_path=str(folder), is_playlist=1, **kw)
+    return zipfile.ZipFile(io.BytesIO(client.get(f"/api/download/{did}/file").content))
+
+
+def test_songs_in_a_zip_keep_the_album_order_without_numbers(client, env):
+    # Finished downloading in another order than the album's
+    zf = _zip_of(client, env, ['003 - A - Alpha.mp3', '001 - A - Zulu.mp3', '002 - A - Mike.mp3'])
+    assert zf.namelist() == ['Zulu.mp3', 'Mike.mp3', 'Alpha.mp3']
+    times = [i.date_time for i in zf.infolist()]
+    assert times == sorted(set(times))   # so sorting by date gives it too
+
+
+def test_songs_of_one_name_do_not_replace_each_other(client, env):
+    zf = _zip_of(client, env, ['001 - A - Interlude.mp3', '002 - A - interlude.mp3',
+                               '002 - A - interlude.srt', '003 - A - End.mp3', 'cover.jpg'])
+    assert zf.namelist() == ['Interlude.mp3', 'interlude (2).mp3', 'interlude (2).srt',
+                             'End.mp3', 'cover.jpg']
+    assert zf.read('interlude (2).mp3') == b'002 - A - interlude.mp3'
+
+
+def test_a_spotify_title_with_a_dash_stays_whole(client, env):
+    zf = _zip_of(client, env, ['001 - Money - 2011 Remaster.mp3', '002 - Time - 2011 Remaster.mp3'],
+                 platform='spotify')
+    assert zf.namelist() == ['Money - 2011 Remaster.mp3', 'Time - 2011 Remaster.mp3']
 
 
 def test_single_file_with_a_description_still_gets_a_zip(client, env):

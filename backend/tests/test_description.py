@@ -51,7 +51,8 @@ def test_separate_songs_name_the_album_and_footer_once():
     assert text.count('Bandcamp :') == 1
     assert text.count('No copyright infringement') == 1
     # The album's own numbering, also when the songs between have no lyrics
-    assert '1. Glass Hour' in lines and '4. Snowblind' in lines
+    at = lines.index('1. Glass Hour')
+    assert lines[at:at + 7] == ['1. Glass Hour', 'lyric:', 'one', 'two', '', '4. Snowblind', 'lyric:']
 
 
 def test_merged_album_keeps_the_timestamps():

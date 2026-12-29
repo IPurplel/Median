@@ -256,7 +256,18 @@ What Median does instead is what tools like spotDL do: it reads the **metadata**
 
 ## 📁 File Naming
 
-Files follow the `Artist Name - Title.ext` convention. Albums and playlists have numbered songs:
+Files follow the `Artist Name - Title.ext` convention. In the ZIP you download, an album's songs have their names alone, in album order:
+
+```
+Artist Name - Album Name.zip
+  Track One.mp3
+  Track Two.mp3
+  Track Three.mp3
+```
+
+Most programs sort files by name, so sort by date to see them in album order. The track number is in each song's tags, so music players keep the order.
+
+On the server, albums and playlists have numbered songs:
 
 ```
 Artist Name - Album Name/

@@ -3,6 +3,7 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import time
 import uuid
 import secrets
@@ -1364,7 +1365,8 @@ def _album_folder(row) -> str:
 
 
 def _album_zip_entries(row) -> list:
-    """(source path, path inside the zip) for one album in the combined zip."""
+    """(source path, path inside the zip, its time there) for one album in the
+    combined zip."""
     raw = row['file_path']
     if not raw:
         return []
@@ -1380,13 +1382,11 @@ def _album_zip_entries(row) -> list:
     if path.is_file():
         # A merged album is a single file — still give it its own folder so
         # every album unzips the same way.
-        return [(path, f"{folder}/{_title_only(path.stem)}{path.suffix}")]
+        return [(path, f"{folder}/{_title_only(path.stem)}{path.suffix}",
+                 time.localtime(path.stat().st_mtime)[:6])]
 
-    return [
-        (f, f"{folder}/{_zip_name(f.stem)}{f.suffix}")
-        for f in sorted(path.iterdir())
-        if f.is_file() and not f.name.startswith('.')
-    ]
+    return [(f, f"{folder}/{name}", stamp)
+            for f, name, stamp in _album_songs(path, row['platform'])]
 
 
 @app.get("/api/discography/batch/{batch_id}/file")
@@ -1437,7 +1437,7 @@ async def get_batch_file(batch_id: str):
         zf = zipfile.ZipFile(sink, 'w', zipfile.ZIP_STORED)
         try:
             for row, album_entries in plan:
-                for src, arcname in album_entries:
+                for src, arcname, stamp in album_entries:
                     try:
                         handle = open(str(src), 'rb')
                     except OSError as e:
@@ -1447,10 +1447,6 @@ async def get_batch_file(batch_id: str):
                         # Carry the real file time across — zipfile otherwise
                         # stamps every entry 1980-01-01, which looks broken once
                         # extracted and confuses library "date added" sorting.
-                        try:
-                            stamp = time.localtime(src.stat().st_mtime)[:6]
-                        except OSError:
-                            stamp = time.localtime()[:6]
                         info = zipfile.ZipInfo(arcname, date_time=stamp)
                         info.compress_type = zipfile.ZIP_STORED
                         with zf.open(info, 'w') as dest:
@@ -1727,11 +1723,38 @@ def _title_only(raw: str) -> str:
     return s if s else raw.replace('_', ' ').strip()
 
 
-def _zip_name(stem: str) -> str:
-    """A song's name inside a ZIP. Its number stays, or an album would unpack in
-    alphabetical order."""
-    number = re.match(r'(\d{2,4}) - ', stem)
-    return f"{number[1]} - {_title_only(stem)}" if number else _title_only(stem)
+def _album_songs(folder: Path, platform: str) -> list:
+    """(file, its name in a ZIP, its time in the ZIP) for each file of an album
+    kept as separate songs, in album order.
+
+    The names carry no numbers. The album's order is in the order of the files,
+    in their times, two seconds apart, and in each song's own tags.
+    """
+    files = sorted(
+        f for f in folder.iterdir() if f.is_file() and not f.name.startswith('.'))
+    groups = {}   # a song and what belongs to it, such as its subtitles
+    for f in files:
+        groups.setdefault(f.stem, []).append(f)
+
+    newest = max((f.stat().st_mtime for f in files), default=0)
+    songs, taken = [], set()
+    for position, (stem, members) in enumerate(groups.items(), 1):
+        number = re.match(r'\d{2,4} - (?=.)', stem)
+        if number and platform == 'spotify':
+            # Named by its title alone, so " - 2011 Remaster" is part of it.
+            name = stem[number.end():].strip()
+        else:
+            name = _title_only(stem)
+        # Two songs of one name would replace each other when unpacked.
+        unique, n = name, 1
+        while any(f'{unique}{f.suffix}'.casefold() in taken for f in members):
+            n += 1
+            unique = f'{name} ({n})'
+        stamp = time.localtime(newest - 2 * (len(groups) - position))[:6]
+        for f in members:
+            taken.add(f'{unique}{f.suffix}'.casefold())
+            songs.append((f, f'{unique}{f.suffix}', stamp))
+    return songs
 
 
 def _chapter_ts(seconds: float) -> str:
@@ -1874,7 +1897,7 @@ def _build_description_md(row, chapters: list) -> str:
         # Separate songs: the band and album are said once, at the top.
         for position, entry in enumerate(lyrics, 1):
             number = entry.get('number') or position
-            lines += ["", f"{number}. {(entry.get('title') or '?').strip()}", "",
+            lines += ["", f"{number}. {(entry.get('title') or '?').strip()}", "lyric:",
                       entry['lyrics'].strip()]
     elif lyrics:
         lines += ["", "Lyrics:", "", lyrics[0]['lyrics'].strip()]
@@ -2087,13 +2110,11 @@ async def get_file(download_id: str, request: Request):
                     zf.write(str(file_path), inner)
 
                 elif file_path.is_dir():
-                    files = sorted(
-                        f for f in file_path.iterdir()
-                        if f.is_file() and not f.name.startswith('.')
-                    )
-                    for f in files:
-                        inner = f"{_zip_name(f.stem)}{f.suffix}"
-                        zf.write(str(f), inner)
+                    for f, inner, stamp in _album_songs(file_path, row['platform']):
+                        info = zipfile.ZipInfo.from_file(str(f), inner)
+                        info.date_time = stamp
+                        with open(str(f), 'rb') as src, zf.open(info, 'w') as dest:
+                            shutil.copyfileobj(src, dest, 1024 * 1024)
 
                 # Opt-in description.md. The tracklist section only exists for
                 # merged single files (chapters live in the file); separate-track
