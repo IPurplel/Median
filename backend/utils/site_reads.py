@@ -66,6 +66,16 @@ def clean_url(url: str) -> str:
     return (url or '').split('#')[0].split('?')[0].rstrip('/').replace('http://', 'https://')
 
 
+def song_name(name: str, artist: str) -> str:
+    """The name without its band in front: a split album's page lists each song
+    as "Band - Song", next to the band's name on its own."""
+    for dash in (' - ', ' – ', ' — ', ' | '):
+        start = f'{artist}{dash}'
+        if artist and (name or '').lower().startswith(start.lower()):
+            return name[len(start):].strip() or name
+    return name
+
+
 def read_tralbum(page: str) -> dict:
     found = re.search(r'data-tralbum=(["\'])(.*?)\1', page or '', re.S)
     try:
@@ -120,7 +130,8 @@ def songs_from_album(album_url: str, page: str) -> tuple:
         streams = [(k, v) for k, v in (song.get('file') or {}).items() if v]
         if not streams or not song.get('title_link') or not song.get('duration'):
             continue
-        by, name = song.get('artist') or artist, song.get('title')
+        by = song.get('artist') or artist
+        name = song_name(song.get('title'), by)
         songs[clean_url(urljoin(album_url, song['title_link']))] = {
             'id': str_or_none(song.get('track_id') or song.get('id')),
             'title': f'{by} - {name}' if by else name,
@@ -222,6 +233,9 @@ def _remember_results(ie, key: str, downloading: bool):
             if key == 'Bandcamp' and known and known.get('thumbnail'):
                 # 1200 px instead of 700, sharper as cover art.
                 known['thumbnail'] = re.sub(r'_\d+\.jpg$', '_10.jpg', known['thumbnail'])
+            if key == 'Bandcamp' and known and known.get('artist') and known.get('track'):
+                known['track'] = song_name(known['track'], known['artist'])
+                known['title'] = f"{known['artist']} - {known['track']}"
             if not isinstance(known, dict) or (
                     is_list and not isinstance(known.get('entries'), list)):
                 return known   # a list read bit by bit can't be used twice

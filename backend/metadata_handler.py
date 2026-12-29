@@ -2,6 +2,7 @@ import asyncio
 import re
 from typing import Dict, Any
 from yt_dlp.utils import FormatSorter
+from backend.utils.site_reads import song_name
 from backend.utils.cache_manager import metadata_cache
 from backend.utils.validators import detect_platform, is_playlist_url
 from backend.logger import app_logger
@@ -225,15 +226,9 @@ def _extract_title(info: dict) -> str:
     if not title:
         return 'Unknown'
 
-    artist = (
+    title = song_name(title, (
         info.get('artist') or info.get('uploader') or info.get('channel') or ''
-    ).strip()
-    if artist:
-        for sep in (' - ', ' – ', ' — ', ' | '):
-            prefix = f"{artist}{sep}"
-            if title.lower().startswith(prefix.lower()):
-                title = title[len(prefix):].strip()
-                break
+    ).strip())
 
     # Strip up to two trailing noise tags (e.g. "(Official Video) (HD)").
     for _ in range(2):
@@ -330,6 +325,8 @@ def _parse_metadata_playlist(flat_info: dict, first_entry_info: dict | None, url
                 entry.get('artist') or entry.get('uploader') or
                 entry.get('channel') or ''
             ),
+            # Without this, 'artist' may be only whoever uploaded the video.
+            'credited': bool(entry.get('artist')),
             'duration': int(entry.get('duration') or 0),
             'url': track_url,
             'thumbnail': _best_thumbnail(entry),
@@ -348,9 +345,10 @@ def _parse_metadata_playlist(flat_info: dict, first_entry_info: dict | None, url
     )
 
     if not artist and first_entry_info:
+        # On an album shared by several bands the first song's is only one of them.
         artist = (
-            first_entry_info.get('artist') or
             first_entry_info.get('album_artist') or
+            first_entry_info.get('artist') or
             first_entry_info.get('uploader') or
             first_entry_info.get('channel') or
             first_entry_info.get('creator') or ''

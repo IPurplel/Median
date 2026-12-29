@@ -57,6 +57,9 @@ def apply_edits_to_files(result: dict, metadata: dict, edits: dict | None,
         'album_artist': (metadata.get('artist') or '') if metadata.get('album') else '',
     }
 
+    if path.is_dir() and not edits.get('artist'):
+        common['artist'] = ''   # each song keeps its own; on a split they differ
+
     def tag(file: Path, title: str):
         if download_type == 'cover_audio':
             return   # rendered with the corrected tags

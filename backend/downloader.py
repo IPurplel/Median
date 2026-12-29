@@ -120,6 +120,14 @@ def verify_delivery(result: dict, download_type: str, fmt: str,
     ]
 
 
+def _song_artist(track: dict, metadata: dict) -> str:
+    """Who made this song of an album: on a split or a compilation, not the
+    album's artist. An uploader's name alone doesn't count."""
+    if track.get('credited') or metadata.get('platform') == 'spotify':
+        return (track.get('artist') or '').strip() or metadata.get('artist') or ''
+    return metadata.get('artist') or ''
+
+
 def _album_meta(metadata: dict, title: str, artist: str, album: str = '') -> dict:
     """Bundle the curated tag fields Median wants embedded in every output."""
     album = album or metadata.get('album', '') or ''
@@ -1471,6 +1479,10 @@ async def download_playlist(
                 int(t.get('index') or n): (t.get('title') or '').strip()
                 for n, t in enumerate(tracks, 1)
             }
+            artists = {
+                int(t.get('index') or n): _song_artist(t, metadata)
+                for n, t in enumerate(tracks, 1)
+            }
             if audio_files:
                 # Once here, so the songs all find it ready.
                 await process_cover_image(
@@ -1489,11 +1501,13 @@ async def download_playlist(
                     (titles.get(int(number)) if number.isdigit() else '')
                     or rest or audio_file.stem
                 )
+                song_artist = (
+                    artists.get(int(number)) if number.isdigit() else '') or artist
                 video_out = audio_file.with_suffix(f'.{ext}')
                 # A WebM source rendered to WebM has the same name, so the
                 # video is written beside it and moved over at the end.
                 rendering = album_folder / f'_render_{i:03d}.{ext}'
-                meta = _album_meta(metadata, track_title, artist, album=album)
+                meta = _album_meta(metadata, track_title, song_artist, album=album)
                 async with slots:
                     _check_cancelled(download_id)
                     try:
@@ -1501,7 +1515,7 @@ async def download_playlist(
                             audio_files=[str(audio_file)],
                             cover_path=cover_path,
                             output_path=str(rendering),
-                            tracks_meta=[{'title': track_title, 'artist': artist, 'duration': 0}],
+                            tracks_meta=[{'title': track_title, 'artist': song_artist, 'duration': 0}],
                             album_meta=meta,
                             cover_ratio=cs.get('ratio', '1:1'),
                             cover_resolution=cs.get('resolution', 'original'),
