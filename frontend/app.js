@@ -1915,6 +1915,10 @@ function cleanupQuestion(p) {
     + (running ? `\n\n${countOf(running, 'download')} still running will be left alone.` : '');
 }
 
+function hideEmptyDownloads() {
+  if (!activeList.children.length) activeSection.classList.add('hidden');
+}
+
 async function cleanNow() {
   const buttons = [$('#btn-cleanup'), $('#disk-clean')];
   if (buttons.some((b) => b.disabled)) return;
@@ -1934,6 +1938,12 @@ async function cleanNow() {
     const strays = idle && p.orphans > 0;
     const r = await api('POST', `/api/cleanup/now?include_orphans=${strays}`);
     toast(`Cleaned. ${r.freed} freed`, 'success', 6000);
+
+    // Cards whose files are gone. A batch only has the button once it's finished.
+    activeList.querySelectorAll('.status-completed, .batch-banner:not(#artists-run):has(.batch-dl-btn)')
+      .forEach((el) => el.remove());
+    hideEmptyDownloads();
+    document.dispatchEvent(new Event('median:cleaned'));
 
     // Reflect the emptied server in whatever panels are open
     if ($('#queue-body')?.classList.contains('open')) renderQueue();

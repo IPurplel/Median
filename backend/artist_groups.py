@@ -103,10 +103,31 @@ def add(artists: list, options: dict) -> int:
 
 
 def stop() -> int:
-    """Take off the artists not started yet. The one downloading finishes."""
-    _change("UPDATE artist_queue SET state = 'done', updated_at = ? "
-            "WHERE state = 'paused' AND batch_id IS NOT NULL", _now())
+    """Stop everything: the artists still waiting and what is downloading. The
+    releases that are finished stay, and can be saved."""
+    running = unsettled()
+    # Closed first, so that nothing is tried again.
+    _change("UPDATE artist_queue SET state = 'done', updated_at = ?, "
+            "note = CASE WHEN state = 'paused' THEN NULL ELSE 'Stopped before it was finished.' END "
+            "WHERE state IN ('paused', 'downloading') AND batch_id IS NOT NULL", _now())
+    for batch_id in running:
+        _cancel_jobs(batch_id)
     return _change("DELETE FROM artist_queue WHERE state IN ('waiting', 'paused')")
+
+
+def _cancel_jobs(batch_id: str):
+    from backend.queue_manager import cancel_download
+    for job in _query("SELECT id FROM downloads WHERE batch_id = ? "
+                      "AND status IN ('pending', 'queued', 'downloading')", batch_id):
+        cancel_download(job['id'])
+
+
+async def _queue_all(row, queue_one, items):
+    """Queue these one by one, unless the person stops the run meanwhile."""
+    for item in items:
+        if not _query("SELECT 1 FROM artist_queue WHERE id = ? AND state = 'downloading'", row['id']):
+            return
+        await queue_one(item)
 
 
 def go_on() -> int:
@@ -297,10 +318,9 @@ async def _start(row):
                 releases=len(releases), note=note):
         return   # taken off the list during the lookup
     options = json.loads(row['options'])
-    for release in releases:
-        await enqueue_download(discography.release_job(
-            release['url'], release.get('title') or release['url'], row['name'],
-            'bandcamp', options, batch_id))
+    await _queue_all(row, enqueue_download, [discography.release_job(
+        release['url'], release.get('title') or release['url'], row['name'],
+        'bandcamp', options, batch_id) for release in releases])
     app_logger.info(f"{len(releases)} release(s) by {row['name']} queued [{batch_id[:8]}]")
 
 
@@ -319,15 +339,13 @@ async def _settle():
                 _set(row['id'], state='paused', note=_DISK_NOTE)
                 _pause(_DISK_NOTE)
                 continue
-            for download_id in no_room:
-                await retry_download(download_id)
+            await _queue_all(row, retry_download, no_room)
             continue
         refused = [j['id'] for j in jobs if j['status'] == 'error' and j['request']
                    and 'HTTP Error 429' in (j['error_message'] or '')]
         if refused and row['refusals'] < _MAX_REFUSALS:
             _set(row['id'], refusals=row['refusals'] + 1)
             await _cool_down()
-            for download_id in refused:
-                await retry_download(download_id)
+            await _queue_all(row, retry_download, refused)
             continue
         _set(row['id'], state='done')

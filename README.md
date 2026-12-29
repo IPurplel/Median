@@ -335,7 +335,7 @@ The full API is served at `/api/`. Key endpoints:
 | `POST` | `/api/bandcamp/following` | The artists a Bandcamp account follows: `{"user": "name"}`, with `"refresh": true` to ask again instead of using the saved list |
 | `POST` | `/api/bandcamp/artists` | Download everything by several Bandcamp artists: `{"artists": [{"url": "...", "name": "..."}]}` plus the options of `/api/download`. `GET` shows how far it is |
 | `GET` | `/api/bandcamp/artists/file` | Every artist that is ready as one zip, a folder per artist |
-| `POST` | `/api/bandcamp/artists/stop` · `/continue` | Drop the artists not started yet, or go on after a pause |
+| `POST` | `/api/bandcamp/artists/stop` · `/continue` | Stop all of it, keeping what is finished, or go on after a pause |
 | `POST` | `/api/bandcamp/genres` | Genres of up to 12 artists on that list: `{"user": "name", "ids": [582520458]}` |
 | `POST` | `/api/discography/download` | Queue one download per album, each in its own folder |
 | `GET` | `/api/discography/batches` | Batches still running or waiting to be collected |

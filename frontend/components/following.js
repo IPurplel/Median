@@ -379,13 +379,18 @@
         <div class="artists-run-actions">
           <a class="dl-btn batch-dl-btn" href="/api/bandcamp/artists/file" download></a>
           <button type="button" class="dl-btn" data-act="continue">Continue</button>
-          <button type="button" class="dl-btn" data-act="stop">Cancel the rest</button>
+          <button type="button" class="dl-btn" data-act="stop">Stop</button>
         </div>`;
       runCard.addEventListener('click', async (e) => {
         const act = e.target.closest('[data-act]')?.dataset.act;
         if (!act) return;
         try {
-          showRun(await api('POST', `/api/bandcamp/artists/${act}`));
+          const run = await api('POST', `/api/bandcamp/artists/${act}`);
+          if (act === 'stop') {
+            wasRunning = false;   // not the end that gets announced
+            toast(run.ready.artists ? 'Stopped. What is finished can still be saved' : 'Stopped', 'info');
+            showOrDrop(run);
+          } else showRun(run);
         } catch (err) { toast(err.message, 'error'); }
       });
     }
@@ -418,9 +423,18 @@
     }));
     problems.classList.toggle('hidden', !run.problems?.length);
     runCard.querySelector('[data-act=continue]').classList.toggle('hidden', !run.paused);
-    runCard.querySelector('[data-act=stop]').classList.toggle('hidden', !run.left);
+    runCard.querySelector('[data-act=stop]').classList.toggle('hidden', !running);
     // Slower while nothing downloads: the zip may be saved, or a full disk emptied.
     if (running || ready.artists) runTimer = setTimeout(followRun, run.active ? 3000 : 10000);
+  }
+
+  // With nothing running and nothing to save, the card has no more use.
+  function showOrDrop(run) {
+    if (run.active || run.paused || run.ready.artists) { showRun(run); return; }
+    clearTimeout(runTimer);
+    runCard?.remove();
+    runCard = null;
+    hideEmptyDownloads();
   }
 
   async function followRun() {
@@ -477,6 +491,10 @@
 
   nameInput.value = storageGet(USER_KEY, '');
   say(HINT);
+
+  document.addEventListener('median:cleaned', () => {
+    if (runCard) api('GET', '/api/bandcamp/artists').then(showOrDrop).catch(() => {});
+  });
 
   // Left running, or not saved yet, by an earlier visit.
   api('GET', '/api/bandcamp/artists').then((run) => {

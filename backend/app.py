@@ -979,7 +979,7 @@ async def continue_artists():
 
 @app.post("/api/bandcamp/artists/stop", dependencies=[Depends(require_token)])
 async def stop_artists():
-    """Forget the artists not started yet. What is downloading finishes."""
+    """Stop the whole run. What is finished can still be saved."""
     artist_groups.stop()
     return artist_groups.status()
 

@@ -241,6 +241,49 @@ def test_the_rest_can_be_cancelled_during_a_lookup(site, monkeypatch):
     assert (_states(), site.jobs) == ([], [])
 
 
+def test_stop_ends_what_is_downloading_too(site, monkeypatch):
+    """The artist that had started used to go on to its last release."""
+    _run(_artist(1))
+    done, busy = (r['id'] for r in _sql("SELECT id FROM downloads ORDER BY rowid"))
+    _sql("UPDATE downloads SET status = 'completed' WHERE id = ?", done)
+    _sql("UPDATE downloads SET status = 'queued' WHERE id = ?", busy)
+    _sql("UPDATE artist_queue SET state = 'downloading'")
+    slots = asyncio.Semaphore(0)   # no free place: it waits, like most of an artist's releases
+    monkeypatch.setattr(queue_manager, '_get_semaphore', lambda: slots)
+
+    async def go():
+        task = asyncio.create_task(queue_manager.process_download(busy, {}))
+        queue_manager.active_downloads[busy] = task
+        await asyncio.sleep(0)
+        groups.stop()
+        await asyncio.wait_for(asyncio.gather(task, return_exceptions=True), 5)
+    asyncio.run(go())
+    assert [r['status'] for r in _sql("SELECT status FROM downloads ORDER BY rowid")] == ['completed', 'cancelled']
+    assert not queue_manager.active_downloads
+    state = groups.status()
+    assert (state['active'], state['now'], state['ready']['artists']) == (False, [], 1)
+    assert 'Stopped' in state['problems'][0]['note']
+
+
+def test_stop_while_releases_are_being_queued(site, monkeypatch):
+    async def first_only(params):
+        groups.stop()
+        return await site.enqueue(params)
+    monkeypatch.setattr(queue_manager, 'enqueue_download', first_only)
+    _run(_artist(1), _artist(2))
+    assert ([j['metadata']['title'] for j in site.jobs], _states()) == (['Band 1 one'], ['done'])
+
+
+def test_stop_during_a_wait_for_bandcamp_tries_nothing_again(site, monkeypatch):
+    site.ends = {'Band 1 two': ['ERROR: HTTP Error 429: Too Many Requests']}
+
+    async def stopped():
+        groups.stop()
+    monkeypatch.setattr(groups, '_cool_down', stopped)
+    _run(_artist(1))
+    assert (len(site.jobs), _states()) == (2, ['done'])
+
+
 def test_more_artists_join_the_run(site):
     async def go():
         groups.add([_artist(1)], OPTIONS)
