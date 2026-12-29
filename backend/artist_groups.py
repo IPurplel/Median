@@ -187,10 +187,11 @@ def status() -> dict:
     lost = Counter(r['artist_name'] for r in failed() if r['status'] == 'error' and r['run_id'] == rows[0]['run_id'])
     problems += [{'artist': name, 'note': f"{n} release{'s' if n > 1 else ''} couldn't be downloaded."}
                  for name, n in lost.items()]
-    if not paused and _cooling:
+    active = bool(count['waiting'] or count['downloading'])
+    if active and not paused and _cooling:
         note = 'Bandcamp is refusing requests for now. Median waits a few minutes and goes on by itself.'
     return {
-        'active': bool(count['waiting'] or count['downloading']),
+        'active': active,
         'paused': bool(paused),
         'note': note,
         'total': len(rows),

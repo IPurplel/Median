@@ -278,7 +278,10 @@ def test_stop_during_a_wait_for_bandcamp_tries_nothing_again(site, monkeypatch):
     site.ends = {'Band 1 two': ['ERROR: HTTP Error 429: Too Many Requests']}
 
     async def stopped():
+        monkeypatch.setattr(groups, '_cooling', True)
+        assert 'goes on by itself' in groups.status()['note']
         groups.stop()
+        assert groups.status()['note'] == ''
     monkeypatch.setattr(groups, '_cool_down', stopped)
     _run(_artist(1))
     assert (len(site.jobs), _states()) == (2, ['done'])
