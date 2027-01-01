@@ -95,3 +95,57 @@ def test_a_link_drawn_into_the_header_picture_is_found():
     page = ('<map name="m"><area shape="rect" href="https://facebook.com/x">'
             '<area shape="rect" href="https://www.youtube.com/@band"></map>')
     assert _find_youtube_link(page) == 'https://www.youtube.com/@band'
+
+
+def _label_client(monkeypatch, found):
+    from fastapi.testclient import TestClient
+    from backend import app as app_module
+
+    async def listing(url, *a, **k):
+        return found
+
+    async def meta(url):
+        return {'artist': 'Ann'}
+
+    async def queued(job):
+        queued.urls.append(job['url'])
+        return f'id{len(queued.urls)}'
+    queued.urls = []
+    monkeypatch.setattr(discography, 'resolve_discography', listing)
+    monkeypatch.setattr(app_module, 'extract_metadata', meta)
+    monkeypatch.setattr(app_module, 'enqueue_download', queued)
+    app_module._rl_store.clear()
+    return TestClient(app_module.app), queued.urls
+
+
+_LABEL = {'owner': 'Label', 'albums': [
+    {'url': 'https://band.bandcamp.com/album/own', 'title': 'Own'},
+    {'url': 'https://band.bandcamp.com/album/ann', 'title': 'A', 'by': 'Ann'},
+    {'url': 'https://band.bandcamp.com/album/bob', 'title': 'B', 'by': 'Bob'}]}
+
+
+def test_the_list_marks_what_is_by_others(monkeypatch):
+    client, _ = _label_client(monkeypatch, _LABEL)
+
+    def others(url):
+        r = client.post('/api/discography', json={'url': url}).json()
+        return [a['title'] for a in r['albums'] if a.get('other')]
+    assert others('https://band.bandcamp.com/music') == ['A', 'B']
+    assert others('https://band.bandcamp.com/album/ann') == ['B']
+
+
+def test_everything_by_a_label_is_only_its_own(monkeypatch):
+    client, urls = _label_client(monkeypatch, _LABEL)
+    body = {'url': 'https://band.bandcamp.com/music', 'download_type': 'audio', 'format': 'mp3'}
+    assert client.post('/api/discography/download', json=body).status_code == 200
+    assert urls == ['https://band.bandcamp.com/album/own']
+    # What was ticked is what is downloaded.
+    client.post('/api/discography/download', json={**body, 'albums': [{'url': _LABEL['albums'][2]['url']}]})
+    assert urls[1:] == ['https://band.bandcamp.com/album/bob']
+
+
+def test_everything_by_an_artist_needs_a_page_that_says_who_made_what(monkeypatch):
+    client, urls = _label_client(monkeypatch, {**_LABEL, 'unsure': True})
+    r = client.post('/api/discography/download', json={
+        'url': 'https://band.bandcamp.com/music', 'download_type': 'audio', 'format': 'mp3'})
+    assert (r.status_code, urls) == (502, [])

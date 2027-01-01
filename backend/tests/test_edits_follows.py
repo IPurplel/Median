@@ -109,7 +109,7 @@ def page(monkeypatch):
 
     async def resolve(url, meta=None, force_refresh=False):
         assert force_refresh
-        return {'artist': meta.get('artist'), 'albums': list(state['albums'])}
+        return {'artist': meta.get('artist'), 'albums': list(state['albums']), **state.get('more', {})}
 
     async def fetch(url):
         return '<html>' if state['up'] else ''
@@ -153,6 +153,22 @@ def test_unreachable_page_is_not_taken_for_an_empty_one(page):
     with pytest.raises(follows.PageUnreachable):
         asyncio.run(follows.follow('https://x.bandcamp.com/album/one', 'bandcamp', 'X'))
     assert follows.list_follows() == []
+
+
+def test_following_a_label_is_not_following_its_artists(page):
+    page['albums'] = [_a('one')]
+    f = asyncio.run(follows.follow(_a('one')['url'], 'bandcamp', 'X'))
+    page['albums'] += [{**_a('two'), 'by': 'Someone else'}, {**_a('three'), 'by': 'X & Someone'}]
+    assert [a['title'] for a in asyncio.run(follows.check(f['id']))['new']] == ['three']
+
+
+def test_a_page_that_does_not_say_who_made_what_announces_nothing(page):
+    page['albums'] = [_a('one')]
+    f = asyncio.run(follows.follow(_a('one')['url'], 'bandcamp', 'X'))
+    page['albums'].append(_a('two'))
+    page['more'] = {'unsure': True}
+    checked = asyncio.run(follows.check(f['id']))
+    assert checked['new'] == [] and checked['error']
 
 
 def test_following_twice_keeps_one(page):

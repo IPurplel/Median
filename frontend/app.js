@@ -666,11 +666,13 @@ function updateDiscoStatus() {
   const total = discography?.albums?.length || 0;
   const picked = selectedAlbums().length;
   const singles = (discography?.albums || []).filter((a) => a.single).length;
+  const others = (discography?.albums || []).filter((a) => a.other).length;
   const status = $('#discography-status');
   if (status) {
     status.textContent = `${picked} of ${total} selected`
       + (singles ? ` · ${countOf(total - singles, 'album')}, ${countOf(singles, 'single')}` : '')
-      + (discography?.truncated ? ` · only the first ${total} are listed` : '');
+      + (discography?.truncated ? ` · only the first ${total} are listed` : '')
+      + (others ? ` · ${others} by other artists, not ticked at first` : '');
   }
   const btn = $('#discography-selectall');
   if (btn) btn.textContent = picked === total ? 'Deselect all' : 'Select all';
@@ -690,8 +692,9 @@ function renderDiscography() {
 
   list.innerHTML = albums.map((a, i) => `
     <label class="disco-item">
-      <input type="checkbox" class="disco-check" data-idx="${i}" checked>
-      <span class="disco-name">${escHtml(a.title)}</span>
+      <input type="checkbox" class="disco-check" data-idx="${i}" ${a.other ? '' : 'checked'}>
+      <span class="disco-name" dir="auto">${escHtml(a.title)}</span>
+      ${a.other ? `<span class="disco-count" dir="auto">${escHtml(a.by)}</span>` : ''}
       ${a.single ? '<span class="disco-count">Single</span>' : ''}
       ${a.track_count ? `<span class="disco-count">${a.track_count} tracks</span>` : ''}
     </label>

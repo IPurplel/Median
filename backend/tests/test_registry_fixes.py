@@ -556,7 +556,7 @@ def test_classic_bandcamp_layout_yields_albums():
 def test_empty_discography_is_not_cached(monkeypatch):
     from backend import discography
 
-    async def nothing(page):
+    async def nothing(page, limit=0):
         return []
 
     async def no_html(page):

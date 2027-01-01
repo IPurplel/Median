@@ -13,6 +13,7 @@ happens per album inside the download queue.
 import asyncio
 import re
 import time
+import unicodedata
 from typing import Optional
 from urllib.parse import parse_qs, urlencode, urljoin, urlparse, urlunparse
 
@@ -25,8 +26,11 @@ from backend.utils.ydl_opts_builder import new_ydl
 # Cache key prefix — the discography listing is stored in the same table as
 # track metadata, so it needs a namespace that can never collide with a URL.
 # The number goes up when the listing changes, so an old one isn't used.
-_CACHE_PREFIX = 'discography2::'
+_CACHE_PREFIX = 'discography3::'
 _CACHE_TTL = 6 * 3600
+
+# A /music page is read whole, since a label's own releases can be anywhere on it.
+_BANDCAMP_PAGE_LIMIT = 5000
 
 _BANDCAMP_HOST_RE = re.compile(r'^([\w-]+\.bandcamp\.com)$', re.IGNORECASE)
 _SOUNDCLOUD_USER_RE = re.compile(r'^/([\w-]+)', re.IGNORECASE)
@@ -165,10 +169,60 @@ def _entries_to_singles(entries: list, platform: str) -> list:
                               settings.MAX_DISCOGRAPHY_ALBUMS + 1)
 
 
+# What stands between the names of a release by several artists.
+_BETWEEN = (r'(?:\s*[/&+,;|•·×、・()\[\]]\s*'
+            r'|\s*\b(?:and|with|x|vs\.?|feat\.?|ft\.?|featuring|meets)\s+)')
+
+
+def _fold(name: str) -> str:
+    """A name as it is compared: "The  MICROGRAM" is "microgram"."""
+    name = ' '.join(unicodedata.normalize('NFKC', name or '').casefold().split())
+    return name.removeprefix('the ')
+
+
+def _credits(credit: str, artist: str) -> bool:
+    """Whether `artist` is the one named, or one of several: "HKE and Halo Acid"
+    is by HKE, "Stella Maris" isn't by Stella."""
+    credit, artist = _fold(credit), _fold(artist)
+    if not artist:
+        return False
+    letters = [''.join(c for c in name if c.isalnum()) for name in (credit, artist)]
+    if credit == artist or (letters[0] and letters[0] == letters[1]):
+        return True
+    return bool(re.search(
+        rf'(?:^|{_BETWEEN}+)(?:the )?{re.escape(artist)}(?:$|{_BETWEEN})', credit))
+
+
+def split_releases(found: dict, *artists: str) -> tuple:
+    """(releases by the owner of the page or by one of `artists`, the rest).
+
+    A label's page lists the releases of all its artists. Following the label
+    isn't following them, so the rest is only taken when it is asked for.
+    """
+    names = [n for n in (found.get('owner'), *artists) if n]
+    own, others = [], []
+    for release in found.get('albums') or []:
+        by = release.get('by')
+        (own if not by or any(_credits(by, n) for n in names) else others).append(release)
+    return own, others
+
+
+def artist_of_link(url: str, metadata: dict) -> str:
+    """Who made the release behind this link. An artist's or label's page opens
+    its first release, which says nothing about whose page it is."""
+    path = urlparse(url).path
+    return (metadata.get('artist') or '') if '/album/' in path or '/track/' in path else ''
+
+
 def _list_releases(result: dict, albums: list, singles: list, more: bool = False) -> None:
-    """Albums first, so a long list of songs can't push one out."""
+    """Albums first, so a long list of songs can't push one out, and what is by
+    others last of all, for the same reason."""
     limit = settings.MAX_DISCOGRAPHY_ALBUMS
     found = albums + singles
+    own, others = split_releases({
+        'albums': found, 'owner': result.get('owner') or result.get('artist')})
+    found = own + others
+    result['total'] = len(found)
     result['albums'] = found[:limit]
     result['truncated'] = more or len(found) > limit
 
@@ -209,7 +263,8 @@ _BC_CLIENT_ITEMS_RE = re.compile(r'data-client-items="([^"]*)"')
 _BC_GRID_LI_RE = re.compile(r'<li[^>]*data-item-id="[^"]*".*?</li>', re.S)
 _BC_HREF_RE = re.compile(r'href="([^"]+)"')
 _BC_TITLE_RE = re.compile(r'<p class="title"[^>]*>(.*?)</p>', re.S)
-_BC_ARTIST_SPAN_RE = re.compile(r'<span class="artist-override".*?</span>', re.S)
+_BC_ARTIST_SPAN_RE = re.compile(r'<span class="artist-override"[^>]*>(.*?)</span>', re.S)
+_BC_BAND_RE = re.compile(r'\sdata-band="([^"]*)"')
 _TAG_RE = re.compile(r'<[^>]+>')
 # Classic "indexpage" layout, which some artists still use instead of the
 # music grid: <div class="ipCellLabel1"><a href="/album/x">Title</a></div>
@@ -259,6 +314,47 @@ def _bandcamp_titles(page_html: str) -> dict:
             app_logger.debug(f"Bandcamp client-items parse failed: {e}")
 
     return titles
+
+
+def _bandcamp_credits(page_html: str) -> tuple:
+    """(whose page this is, {release path: artist}) from a /music page.
+
+    Bandcamp names the artist of a release only when it isn't the page's owner.
+    """
+    import html as html_mod
+    import json
+
+    owner, credits = '', {}
+    band = _BC_BAND_RE.search(page_html)
+    try:
+        owner = str(json.loads(html_mod.unescape(band.group(1))).get('name') or '').strip()
+    except (AttributeError, ValueError):
+        pass
+
+    grid = _BC_GRID_LI_RE.findall(page_html)
+    for li in grid:
+        href, artist = _BC_HREF_RE.search(li), _BC_ARTIST_SPAN_RE.search(li)
+        if href and artist:
+            name = html_mod.unescape(_TAG_RE.sub(' ', artist.group(1)))
+            credits[_album_path(href.group(1))] = ' '.join(name.split())
+
+    blob = _BC_CLIENT_ITEMS_RE.search(page_html)
+    if blob:
+        try:
+            for item in json.loads(html_mod.unescape(blob.group(1))):
+                if item.get('page_url') and item.get('artist'):
+                    credits.setdefault(_album_path(item['page_url']), str(item['artist']).strip())
+        except (ValueError, TypeError, AttributeError) as e:
+            app_logger.debug(f"Bandcamp client-items parse failed: {e}")
+
+    # A page with a single release is that release: "Title, by Artist".
+    own = _BC_PAGE_URL_RE.search(page_html)
+    title = _BC_PAGE_TITLE_RE.search(page_html)
+    if not grid and not blob and own and title:
+        _, by, name = html_mod.unescape(title.group(1)).rpartition(', by ')
+        if by and name.strip():
+            credits[_album_path(own.group(1))] = name.strip()
+    return owner, credits
 
 
 class SiteBusy(Exception):
@@ -376,6 +472,7 @@ def _bandcamp_entries_from_html(page_url: str, page_html: str) -> list:
 
 _BC_SONG_PAGE_RE = re.compile(r'<meta property="og:type"\s+content="song"')
 _BC_PAGE_URL_RE = re.compile(r'<meta property="og:url"\s+content="([^"]+)"')
+_BC_PAGE_TITLE_RE = re.compile(r'<meta property="og:title"\s+content="([^"]+)"')
 
 
 def _bandcamp_singles(page_url: str, page_html: str, entries: list) -> list:
@@ -516,6 +613,8 @@ async def resolve_discography(
     """Every album by the artist behind `url`, then the songs released alone.
 
     Returns {'platform', 'artist', 'source_page', 'albums': [...], 'truncated'}.
+    On Bandcamp a release by someone else than the page's owner names them in
+    'by' (see split_releases), and 'unsure' says that this couldn't be read.
     An empty list is a normal outcome (artist with one release, a platform whose
     listing page is private) — not an error.
     """
@@ -553,28 +652,40 @@ async def resolve_discography(
     for page in pages:
         # First, since only this read says when Bandcamp refuses.
         page_html = await _fetch_page(page) if platform == 'bandcamp' else ''
-        entries = await _flat_entries(page)
-        albums = _entries_to_albums(entries, platform)
+        room = _BANDCAMP_PAGE_LIMIT if platform == 'bandcamp' else 0
+        entries = await _flat_entries(page, room)
+        albums = _entries_to_albums(entries, platform, limit=room)
         singles = []
         if platform == 'bandcamp':
             if not albums and page_html:
                 albums = _entries_to_albums(
-                    _bandcamp_entries_from_html(page, page_html), platform
+                    _bandcamp_entries_from_html(page, page_html), platform, limit=room
                 )
             try:
-                singles = _entries_to_singles(
-                    _bandcamp_singles(page, page_html, entries), platform)
+                singles = _entries_to_albums(
+                    _bandcamp_singles(page, page_html, entries), platform,
+                    _is_single_entry, room)
             except Exception as e:
                 app_logger.warning(f"Bandcamp singles not read (non-fatal): {e}")
             if page_html:
                 await _enrich_bandcamp_titles(page, albums + singles, page_html)
+                result['owner'], credits = _bandcamp_credits(page_html)
+                for release in albums + singles:
+                    by = credits.get(_album_path(release['url']))
+                    if by:
+                        release['by'] = by
+                if not (result['owner'] or credits or _bandcamp_titles(page_html)
+                        or _BC_PAGE_URL_RE.search(page_html)):
+                    result['unsure'] = True   # not an artist's page, such as a check for robots
+            else:
+                result['unsure'] = True
         elif platform == 'soundcloud' and (albums or page == pages[-1]):
             singles = _entries_to_singles(
                 await _soundcloud_singles(page.rsplit('/', 1)[0], albums), platform)
         if albums or singles:
             result['source_page'] = page
-            _list_releases(result, albums, singles,
-                           len(entries) > settings.MAX_DISCOGRAPHY_ALBUMS)
+            _list_releases(result, albums, singles, platform != 'bandcamp'
+                           and len(entries) > settings.MAX_DISCOGRAPHY_ALBUMS)
             break
 
     if not result['albums']:
@@ -583,5 +694,6 @@ async def resolve_discography(
         result['note'] = "Nothing else was found on this artist's page."
         return result
 
-    metadata_cache.set(cache_key, result, ttl=_CACHE_TTL)
+    if not result.get('unsure'):
+        metadata_cache.set(cache_key, result, ttl=_CACHE_TTL)
     return result

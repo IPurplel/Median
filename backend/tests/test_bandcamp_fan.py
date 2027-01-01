@@ -345,3 +345,12 @@ def test_a_lone_song_on_the_bands_own_domain_can_be_opened():
     [song] = discography._bandcamp_singles('https://band.bandcamp.com/music', page, [])
     assert song['url'] == 'https://band.bandcamp.com/track/one'
     assert validate_url(song['url'])[0]
+
+
+def test_only_who_an_account_follows_is_ever_asked_for():
+    """Not what it bought or wished for, nor anything of other accounts."""
+    import pathlib
+    import re
+    source = '\n'.join(f.read_text(encoding='utf-8')
+                       for f in pathlib.Path(__file__).parents[1].glob('**/*.py') if 'tests' not in f.parts)
+    assert set(re.findall(r'fancollection/1/(\w+)', source)) == {'following_bands'}

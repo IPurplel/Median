@@ -332,7 +332,7 @@ def test_soundcloud_account_with_songs_only(no_cache, monkeypatch):
 
 
 def test_resolve_with_no_albums_is_not_an_error(no_cache, monkeypatch):
-    async def empty(_page):
+    async def empty(_page, limit=0):
         return []
 
     monkeypatch.setattr(disco, "_flat_entries", empty)
@@ -556,3 +556,82 @@ def test_a_single_from_the_listing_is_not_marked_as_merged():
     finally:
         db.close()
     assert merged == {True: 1, False: 0}
+
+
+# ── Whose release it is ───────────────────────────────────────────────────────
+
+def _grid(*releases, owner='Dream Label', more='[]'):
+    import html
+    import json
+    items = ''.join(
+        f'''<li data-item-id="album-{n}" data-band-id="1"><a href="/album/{path}"><p class="title">
+        {path} {f'<br><span class="artist-override"> {html.escape(by)} </span>' if by else ''}</p></a></li>'''
+        for n, (path, by) in enumerate(releases))
+    return (f'<div data-band="{html.escape(json.dumps({"name": owner}))}"></div>'
+            f'<ol data-client-items="{html.escape(more)}">{items}</ol>')
+
+
+def _split(result, *artists):
+    return [[a['url'].rsplit('/', 1)[1] for a in part]
+            for part in disco.split_releases(result, *artists)]
+
+
+def test_releases_by_others_are_told_apart(no_cache, monkeypatch):
+    html = _grid(('ann', 'Ann'), ('own', ''), ('both', 'Ann & Dream Label'),
+                 more='[{"page_url": "/album/later", "title": "Later", "artist": "Bob"},'
+                      ' {"page_url": "/album/own2", "title": "Own 2"}]')
+    _listing(monkeypatch, {f"{_BC}/music": [
+        _entry(f"{_BC}/album/{p}") for p in ('ann', 'own', 'both', 'later', 'own2')]}, html)
+    _, result = _found(f"{_BC}/music")
+    assert _split(result) == [['own', 'both', 'own2'], ['ann', 'later']]
+    # The link of Ann's album asks for what Ann made.
+    assert _split(result, 'Ann')[0] == ['own', 'both', 'own2', 'ann']
+
+
+def test_a_label_s_own_releases_are_not_pushed_out(no_cache, monkeypatch):
+    monkeypatch.setattr(disco.settings, "MAX_DISCOGRAPHY_ALBUMS", 2)
+    html = _grid(('a', 'Ann'), ('b', 'Bob'), ('c', 'Cid'), ('own', ''))
+    _listing(monkeypatch, {f"{_BC}/music": [_entry(f"{_BC}/album/{p}") for p in ('a', 'b', 'c', 'own')]},
+             html)
+    _, result = _found(f"{_BC}/music")
+    assert _split(result) == [['own'], ['a']]
+    assert (result['total'], result['truncated']) == (4, True)
+
+
+@pytest.mark.parametrize('credit, artist, same', [
+    ('HKE', 'hke', True), ('The Microgram', 'Microgram', True), ('Microgram', 'The Microgram', True),
+    ('HKE and Halo Acid', 'HKE', True), ('Fax Gang & Parannoul', 'Parannoul', True),
+    ('Ann / Bob', 'Bob', True), ('Ann x Bob', 'Ann', True), ('Ann (feat. Bob)', 'Bob', True),
+    ('Ann, Bob, Cid', 'Bob', True), ('Ann and The Microgram', 'Microgram', True),
+    ('缺省 & 西瓜', '西瓜', True), ('Death’s Door', 'Deaths Door', True), ('†††', '†††', True),
+    ('Stella Maris', 'Stella', False), ('Lone Stella', 'Stella', False),
+    ('Various Artists', 'Dream Label', False), ('†††', '***', False), ('Alexander', 'Alex', False),
+    ('Ann', '', False),
+])
+def test_who_is_credited(credit, artist, same):
+    assert disco._credits(credit, artist) is same
+
+
+def test_a_page_with_one_release_by_someone_else(no_cache, monkeypatch):
+    html = f'''<div data-band="{{&quot;name&quot;:&quot;Dream Label&quot;}}"></div>
+               <meta property="og:type" content="album"><meta property="og:title" content="X, by Y, by Ann">
+               <meta property="og:url" content="{_BC}/album/x"><a href="/album/x">X</a>'''
+    _listing(monkeypatch, {}, html)
+    _, result = _found(f"{_BC}/music")
+    assert _split(result) == [[], ['x']] and result['albums'][0]['by'] == 'Ann'
+
+
+@pytest.mark.parametrize('html', ['', '<title>Client Challenge</title>'])
+def test_a_page_that_could_not_be_read_says_so(monkeypatch, html):
+    stored = []
+    monkeypatch.setattr(disco.metadata_cache, "get", lambda _k: None)
+    monkeypatch.setattr(disco.metadata_cache, "set", lambda *a, **k: stored.append(a))
+    _listing(monkeypatch, {f"{_BC}/music": [_entry(f"{_BC}/album/x")]}, html)
+    _, result = _found(f"{_BC}/music")
+    assert result['unsure'] and not stored
+
+
+@pytest.mark.parametrize('url, artist', [
+    (f'{_BC}/music', ''), (_BC, ''), (f'{_BC}/album/x', 'Ann'), (f'{_BC}/track/x', 'Ann')])
+def test_a_page_s_first_release_does_not_name_its_owner(url, artist):
+    assert disco.artist_of_link(url, {'artist': 'Ann'}) == artist

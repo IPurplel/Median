@@ -136,7 +136,8 @@ def init_db():
             releases INTEGER DEFAULT 0,
             refusals INTEGER DEFAULT 0,
             note TEXT,
-            updated_at TIMESTAMP
+            updated_at TIMESTAMP,
+            found TEXT
         );
 
         CREATE INDEX IF NOT EXISTS idx_downloads_status ON downloads(status);
@@ -202,6 +203,11 @@ def init_db():
     # description.md
     if 'youtube_url' not in cols:
         db.execute("ALTER TABLE downloads ADD COLUMN youtube_url TEXT")
+
+    # Migration: the releases on an artist's page (JSON), shown before they are
+    # downloaded
+    if 'found' not in {r['name'] for r in db.execute("PRAGMA table_info(artist_queue)").fetchall()}:
+        db.execute("ALTER TABLE artist_queue ADD COLUMN found TEXT")
 
     # Migration: everything a job was started with (JSON), so a failed one can
     # be retried as it was. Cleared once the job succeeds.

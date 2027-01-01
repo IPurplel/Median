@@ -83,12 +83,29 @@ def site(monkeypatch):
     _sql("DELETE FROM downloads")
 
 
-def _run(*artists, options=OPTIONS):
+async def _work_and_confirm(**choice):
+    """Let the pages be read, then download what was found."""
+    await asyncio.wait_for(groups._worker, 20)
+    if groups.status()['review']:
+        groups.confirm(**{'leave_out': [], 'with_others': [], 'again': False, **choice})
+        await asyncio.wait_for(groups._worker, 20)
+
+
+def _run(*artists, options=OPTIONS, **choice):
     async def go():
         added = groups.add(list(artists), options)
-        await asyncio.wait_for(groups._worker, 20)
+        await _work_and_confirm(**choice)
         return added
     return asyncio.run(go())
+
+
+def _look(*artists):
+    """Only read the pages."""
+    async def go():
+        groups.add(list(artists), OPTIONS)
+        await asyncio.wait_for(groups._worker, 20)
+    asyncio.run(go())
+    return groups.review()
 
 
 def _states():
@@ -118,8 +135,10 @@ def test_the_next_artist_waits_for_room(site, monkeypatch):
     async def go():
         queue_manager.active_downloads['mine'] = object()
         groups.add([_artist(1)], OPTIONS)
+        await asyncio.wait_for(groups._worker, 20)
+        groups.confirm([], [], False)
         await asyncio.sleep(0.05)
-        before = list(site.asked)
+        before = list(site.jobs)
         queue_manager.active_downloads.clear()
         await asyncio.wait_for(groups._worker, 20)
         return before
@@ -157,7 +176,7 @@ def test_endless_refusals_pause_and_continue_goes_on(site):
 
     async def go_on():
         groups.go_on()
-        await asyncio.wait_for(groups._worker, 20)
+        await _work_and_confirm()
     asyncio.run(go_on())
     assert _states() == ['done', 'done']
 
@@ -175,7 +194,7 @@ def test_a_refused_album_is_downloaded_again(site):
 def test_a_full_disk_pauses(site):
     site.free = 4
     _run(_artist(1))
-    assert site.asked == [] and 'disk' in groups.status()['note']
+    assert site.jobs == [] and 'disk' in groups.status()['note']
 
 
 def test_a_disk_that_fills_up_during_an_artist(site, monkeypatch):
@@ -291,7 +310,7 @@ def test_more_artists_join_the_run(site):
     async def go():
         groups.add([_artist(1)], OPTIONS)
         groups.add([_artist(1), _artist(2)], OPTIONS)
-        await asyncio.wait_for(groups._worker, 20)
+        await _work_and_confirm()
     asyncio.run(go())
     assert groups.status()['total'] == 2
     _run(_artist(3))
@@ -304,7 +323,7 @@ def test_it_carries_on_after_a_restart(site):
 
     async def go():
         groups.resume()
-        await asyncio.wait_for(groups._worker, 20)
+        await _work_and_confirm()
     asyncio.run(go())
     assert _states() == ['done']
 
@@ -468,3 +487,138 @@ def test_only_bandcamp_artists(site, artists, status):
     client = TestClient(app_module.app)
     assert client.post('/api/bandcamp/artists', json={**OPTIONS, 'artists': artists}).status_code == status
     assert _states() == []
+
+
+# ── Seeing what there is before it is downloaded ──────────────────────────────
+
+LABEL = {'url': 'https://label.bandcamp.com/music', 'name': 'Dream Label'}
+
+
+def _label_page():
+    return {'owner': 'Dream Label', 'total': 4, 'albums': [
+        {'url': 'https://label.bandcamp.com/album/sampler', 'title': 'Sampler'},
+        {'url': 'https://label.bandcamp.com/album/both', 'title': 'Both', 'by': 'Dream Label & Ann'},
+        {'url': 'https://label.bandcamp.com/album/ann', 'title': 'Ann alone', 'by': 'Ann'}]}
+
+
+def _titles(site):
+    return [j['metadata']['title'] for j in site.jobs]
+
+
+def test_nothing_is_downloaded_before_it_is_confirmed(site):
+    found = _look(_artist(1), _artist(2))
+    assert ([(a['name'], a['releases'], a['had']) for a in found], site.jobs) == (
+        [('Band 1', 2, 0), ('Band 2', 2, 0)], [])
+    state = groups.status()
+    assert (state['active'], state['review'], state['left']) == (False, 2, 2)
+
+
+def test_an_artist_can_be_left_out(site):
+    found = _look(_artist(1), _artist(2))
+
+    async def go():
+        assert groups.confirm([found[0]['id']], [], False) == 2
+        await asyncio.wait_for(groups._worker, 20)
+    asyncio.run(go())
+    assert (_titles(site), _states()) == (['Band 2 one', 'Band 2 two'], ['done'])
+
+
+def test_what_a_label_lists_by_others_is_left_out(site):
+    site.pages = {LABEL['url']: [_label_page()]}
+    found = _look(LABEL)[0]
+    assert (found['releases'], found['others'], found['others_total']) == (
+        2, [{'title': 'Ann alone', 'by': 'Ann'}], 2)   # one more than is listed
+
+    async def go():
+        groups.confirm([], [], False)
+        await asyncio.wait_for(groups._worker, 20)
+    asyncio.run(go())
+    assert _titles(site) == ['Sampler', 'Both']
+
+
+def test_what_is_by_others_can_be_asked_for(site):
+    site.pages = {LABEL['url']: [_label_page()]}
+    found = _look(LABEL)[0]
+
+    async def go():
+        groups.confirm([], [found['id']], False)
+        await asyncio.wait_for(groups._worker, 20)
+    asyncio.run(go())
+    assert _titles(site) == ['Sampler', 'Both', 'Ann alone']
+
+
+def test_a_page_that_does_not_say_who_made_what_is_not_downloaded(site):
+    site.pages = {LABEL['url']: [{**_label_page(), 'unsure': True}]}
+    _run(LABEL)
+    assert (site.jobs, _states()) == ([], ['failed'])
+
+
+@pytest.mark.parametrize('status, source, again, expected', [
+    ('completed', 'discography', False, ['Band 1 two']),
+    ('cleaned', 'discography', False, ['Band 1 two']),
+    ('error', 'discography', False, ['Band 1 one', 'Band 1 two']),
+    ('completed', 'discography', True, ['Band 1 one', 'Band 1 two']),
+    # Some of its songs may have been left out.
+    ('completed', 'manual', False, ['Band 1 one', 'Band 1 two']),
+])
+def test_what_was_downloaded_before_is_not_downloaded_again(site, status, source, again, expected):
+    _sql("INSERT INTO downloads (id, url, status, source) VALUES ('old', ?, ?, ?)",
+         'https://band1.bandcamp.com/album/one', status, source)
+    _run(_artist(1), again=again)
+    assert _titles(site) == expected
+
+
+def test_an_artist_with_nothing_new_leaves_the_list(site):
+    for t in ('one', 'two'):
+        _sql("INSERT INTO downloads (id, url, status, source) VALUES (?, ?, 'completed', 'discography')",
+             t, f'https://band1.bandcamp.com/album/{t}')
+    assert _look(_artist(1))[0]['had'] == 2
+    assert groups.confirm([], [], False) == 0
+    assert (_states(), site.jobs) == ([], [])
+
+
+def test_a_release_on_two_pages_is_downloaded_once(site):
+    same = {'url': 'https://band1.bandcamp.com/album/one', 'title': 'Same'}
+    site.pages = {_artist(1)['url']: [{'albums': [same]}], _artist(2)['url']: [{'albums': [same]}]}
+    _run(_artist(1), _artist(2), again=True)
+    assert _titles(site) == ['Same']
+
+
+def test_pages_are_read_while_others_download(site, monkeypatch):
+    """What was confirmed doesn't wait for artists added later."""
+    _look(_artist(1))
+    order = []
+    resolve, enqueue = site.resolve, site.enqueue
+
+    async def looked(*args, **kw):
+        order.append('read')
+        return await resolve(*args, **kw)
+
+    async def queued(params):
+        order.append('download')
+        return await enqueue(params)
+    monkeypatch.setattr(discography, 'resolve_discography', looked)
+    monkeypatch.setattr(queue_manager, 'enqueue_download', queued)
+
+    async def go():
+        groups.confirm([], [], False)
+        groups.add([_artist(2), _artist(3)], OPTIONS)
+        await asyncio.wait_for(groups._worker, 20)
+    asyncio.run(go())
+    assert order == ['download', 'download', 'read', 'read']
+    assert _states() == ['done', 'review', 'review']
+
+
+def test_stop_drops_what_was_not_confirmed(site):
+    _look(_artist(1))
+    groups.stop()
+    assert (_states(), groups.status()['review']) == ([], 0)
+
+
+def test_the_page_can_show_and_confirm_it(site, monkeypatch):
+    found = _look(_artist(1), _artist(2))
+    monkeypatch.setattr(groups, 'wake', lambda: None)
+    client = TestClient(app_module.app)
+    assert client.get('/api/bandcamp/artists/review').json() == {'artists': found}
+    r = client.post('/api/bandcamp/artists/confirm', json={'leave_out': [found[0]['id']]}).json()
+    assert (r['confirmed'], r['review'], r['left']) == (2, 0, 1)

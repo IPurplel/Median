@@ -1,5 +1,5 @@
 /* Your Bandcamp artists: who a Bandcamp account follows, each one press from the
- * preview, or several ticked and downloaded one after another. */
+ * preview, or several ticked, listed, and downloaded one after another. */
 
 (function () {
   const header = $('[data-panel=artists]');
@@ -347,14 +347,14 @@
           ? { ...currentCoverSettings, output_format: format } : null,
         include_description: $('#description-toggle')?.checked || false,
       });
-      toast(run.added ? `Added ${countOf(run.added, 'artist')}` : 'Already on the list',
+      toast(run.added ? 'Nothing is downloaded until you confirm the list' : 'Already on the list',
         run.added ? 'success' : 'info');
       picked.clear();
       syncPicked();
       showRun(run);
       runCard?.scrollIntoView({ behavior: 'smooth', block: 'center' });
     } catch (err) {
-      toast('Download failed: ' + err.message, 'error');
+      toast('Could not start: ' + err.message, 'error');
     } finally {
       btn.disabled = false;
     }
@@ -376,6 +376,7 @@
         <div class="batch-title"></div>
         <div class="batch-status" aria-live="polite"></div>
         <ul class="artists-problems hidden"></ul>
+        <div class="artists-review hidden"></div>
         <div class="artists-run-actions">
           <a class="dl-btn batch-dl-btn" href="/api/bandcamp/artists/file" download></a>
           <button type="button" class="dl-btn" data-act="continue">Continue</button>
@@ -394,23 +395,30 @@
         } catch (err) { toast(err.message, 'error'); }
       });
     }
-    const running = run.active || run.paused;
+    const running = run.active || run.paused || run.review;
     if (activeList.firstElementChild !== runCard) activeList.prepend(runCard);
     activeSection.classList.remove('hidden');
 
     const { ready, releases } = run;
     const names = run.now.length > 3
       ? `${run.now.slice(0, 3).join(', ')} and ${run.now.length - 3} more` : run.now.join(', ');
-    runCard.querySelector('.batch-title').textContent = running
+    runCard.querySelector('.batch-title').textContent = run.review
+      ? `Check what ${countOf(run.review, 'artist')} will add`
+      : run.checking && !run.now.length
+      ? `Reading the artists’ pages, ${run.checking} left`
+      : running
       ? `${run.finished} of ${countOf(run.total, 'artist')} finished`
       : `${countOf(run.total, 'artist')} finished`;
     runCard.querySelector('.batch-status').textContent = run.note
       || (names ? `Downloading ${names}: ${releases.finished} of ${countOf(releases.total, 'release')}`
-        : (running ? 'Reading the next artist’s page…'
+        : run.review ? 'Nothing is downloaded until you press Download.'
+        : run.checking ? 'You choose what to download when they are all read. This page can be closed meanwhile.'
+        : (running ? 'Starting the next artist…'
           : (ready.artists ? 'Ready to save.' : 'Nothing left to save.')));
     const zip = runCard.querySelector('.batch-dl-btn');
     zip.textContent = `⬇ Download ${countOf(ready.artists, 'artist')} as one zip · ${fmtSize(ready.size)}`;
     zip.classList.toggle('hidden', !ready.artists);
+    syncReview(run);
     if (wasRunning && !running) {
       browserNotify('All artists finished', `${countOf(ready.artists, 'artist')} ready to save`, 'artists-run');
     }
@@ -424,13 +432,114 @@
     problems.classList.toggle('hidden', !run.problems?.length);
     runCard.querySelector('[data-act=continue]').classList.toggle('hidden', !run.paused);
     runCard.querySelector('[data-act=stop]').classList.toggle('hidden', !running);
+    runCard.querySelector('[data-act=stop]').textContent = run.review && !run.active && !run.now.length ? 'Cancel' : 'Stop';
     // Slower while nothing downloads: the zip may be saved, or a full disk emptied.
     if (running || ready.artists) runTimer = setTimeout(followRun, run.active ? 3000 : 10000);
   }
 
+  // ── What was found, before it is downloaded ────────────────────────────────
+  let reviewed = '';      // which list is on the card, so the ticks on it stay
+  let review = [];
+  let reviewCall = 0;
+
+  async function syncReview(run) {
+    const box = runCard.querySelector('.artists-review');
+    box.classList.toggle('hidden', !run.review);
+    const key = run.review ? `${run.review}/${run.total}` : '';
+    if (key === reviewed) return;
+    reviewed = key;
+    box.replaceChildren();
+    if (!key) return;
+    const mine = ++reviewCall;
+    try {
+      const { artists: found } = await api('GET', '/api/bandcamp/artists/review');
+      if (mine !== reviewCall || reviewed !== key) return;
+      review = found;
+      buildReview(box);
+      if (document.hidden) browserNotify('The list is ready', 'Check what will be downloaded', 'artists-run');
+    } catch (_) {
+      if (mine === reviewCall) reviewed = '';   // the next look asks again
+    }
+  }
+
+  function buildReview(box) {
+    const had = review.some((a) => a.had || a.others_had);
+    box.innerHTML = `
+      <div class="disco-list">${review.map((a) => `
+        <div class="review-artist" data-id="${a.id}">
+          <label class="disco-item">
+            <input type="checkbox" class="disco-check" data-role="take" ${a.releases ? 'checked' : 'disabled'}>
+            <span class="disco-name" dir="auto">${escHtml(a.name)}</span>
+            <span class="disco-count"></span>
+          </label>
+          ${a.others.length ? `
+          <details>
+            <summary>${a.others_total} by other artists left out</summary>
+            <label class="review-others-toggle">
+              <input type="checkbox" class="disco-check" data-role="others">
+              Download ${a.others.length < a.others_total ? `${a.others.length} of these` : 'these'} too
+            </label>
+            <ul>${a.others.map((r) => `<li><bdi>${escHtml(r.by)}</bdi>: <bdi>${escHtml(r.title)}</bdi></li>`).join('')}</ul>
+          </details>` : ''}
+        </div>`).join('')}
+      </div>
+      <label class="review-again ${had ? '' : 'hidden'}">
+        <input type="checkbox" class="disco-check" data-role="again">
+        <span></span>
+      </label>
+      <button type="button" class="link-download" data-role="confirm"></button>`;
+    box.onchange = () => countReview(box);
+    box.querySelector('[data-role=confirm]').addEventListener('click', () => confirmReview(box));
+    countReview(box);
+  }
+
+  const reviewRows = (box) => [...box.querySelectorAll('.review-artist')].map((el, n) => {
+    const others = el.querySelector('[data-role=others]');
+    const take = el.querySelector('[data-role=take]');
+    // A page with nothing of its own can still be taken for what others made.
+    if (!review[n].releases) take.checked = !!others?.checked;
+    return { a: review[n], el, take: take.checked, others: !!others?.checked };
+  });
+
+  function countReview(box) {
+    const again = box.querySelector('[data-role=again]').checked;
+    let releases = 0;
+    let old = 0;
+    reviewRows(box).forEach(({ a, el, take, others }) => {
+      const all = a.releases + (others ? a.others.length : 0);
+      const had = a.had + (others ? a.others_had : 0);
+      if (take) { releases += again ? all : all - had; old += had; }
+      el.querySelector('.disco-count').textContent = countOf(all, 'release')
+        + (had ? `, ${had} downloaded before` : '');
+    });
+    box.querySelector('.review-again span').textContent =
+      `Download again the ${countOf(old, 'release')} Median had before`;
+    const btn = box.querySelector('[data-role=confirm]');
+    btn.textContent = releases ? `Download ${countOf(releases, 'release')}` : 'Nothing to download';
+    btn.disabled = !releases;
+  }
+
+  async function confirmReview(box) {
+    const btn = box.querySelector('[data-role=confirm]');
+    btn.disabled = true;
+    const rows = reviewRows(box);
+    try {
+      showRun(await api('POST', '/api/bandcamp/artists/confirm', {
+        leave_out: rows.filter((r) => !r.take).map((r) => r.a.id),
+        with_others: rows.filter((r) => r.others).map((r) => r.a.id),
+        again: box.querySelector('[data-role=again]').checked,
+      }));
+    } catch (err) {
+      toast('Could not start: ' + err.message, 'error');
+      btn.disabled = false;
+    }
+  }
+
+  const isAlive = (run) => run.active || run.paused || run.review || run.ready.artists;
+
   // With nothing running and nothing to save, the card has no more use.
   function showOrDrop(run) {
-    if (run.active || run.paused || run.ready.artists) { showRun(run); return; }
+    if (isAlive(run)) { showRun(run); return; }
     clearTimeout(runTimer);
     runCard?.remove();
     runCard = null;
@@ -498,6 +607,6 @@
 
   // Left running, or not saved yet, by an earlier visit.
   api('GET', '/api/bandcamp/artists').then((run) => {
-    if (!runCard && (run.active || run.paused || run.ready.artists)) showRun(run);
+    if (!runCard && isAlive(run)) showRun(run);
   }).catch(() => {});
 })();

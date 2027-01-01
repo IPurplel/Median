@@ -11,7 +11,7 @@ from typing import Optional
 
 from backend.config import settings
 from backend.db_models import get_db
-from backend.discography import _clean_url, _fetch_page, artist_pages, resolve_discography
+from backend.discography import _clean_url, _fetch_page, artist_pages, resolve_discography, split_releases
 from backend.logger import app_logger
 
 FOLLOWABLE = ('bandcamp',)
@@ -30,7 +30,10 @@ def _now() -> str:
 async def _releases(url: str, artist: str) -> tuple:
     """(albums on the artist's page, artist name)."""
     found = await resolve_discography(url, {'artist': artist}, force_refresh=True)
-    albums = [a for a in found.get('albums') or [] if not a.get('single')]
+    if found.get('unsure'):
+        raise PageUnreachable("Could not read this artist's page. Try again later.")
+    # Following a label isn't following everyone it releases.
+    albums = [a for a in split_releases(found, artist)[0] if not a.get('single')]
     # A band with a single release has no list, which looks the same as a page
     # that failed to load. Taking one for the other would later announce every
     # old album as new.

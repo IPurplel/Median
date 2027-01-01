@@ -466,6 +466,13 @@ class ArtistGroupRequest(DownloadRequest):
     artists: List[ChosenArtist] = Field(min_length=1)
 
 
+class ConfirmArtistsRequest(BaseModel):
+    """What to download of the artists whose pages were read, by their ids."""
+    leave_out: List[int] = []
+    with_others: List[int] = []
+    again: bool = False     # also what was downloaded before
+
+
 def _release_options(req: DownloadRequest) -> dict:
     """The options that apply to every release of an artist."""
     return {
@@ -911,8 +918,10 @@ async def discography(req: DiscographyRequest, request: Request):
     if 'error' in meta:
         meta = {}
 
-    from backend.discography import resolve_discography
-    result = await resolve_discography(req.url, meta)
+    from backend.discography import artist_of_link, resolve_discography, split_releases
+    result = {**await resolve_discography(req.url, meta)}
+    own, others = split_releases(result, artist_of_link(req.url, meta))
+    result['albums'] = own + [{**a, 'other': True} for a in others]
     result['platform'] = platform
     if not result.get('artist'):
         result['artist'] = meta.get('artist', '')
@@ -952,7 +961,8 @@ async def bandcamp_genres(req: BandcampGenresRequest, request: Request):
 
 @app.post("/api/bandcamp/artists", dependencies=[Depends(require_token)])
 async def download_artists(req: ArtistGroupRequest, request: Request):
-    """Download everything by each of these artists, one artist at a time."""
+    """Read the page of each of these artists. What is found there is downloaded
+    once it is confirmed, one artist at a time."""
     if not _rate_check(_get_client_ip(request), limit=_RL_LIMIT, window=_RL_WINDOW):
         raise HTTPException(429, "Too many requests — please wait before trying again")
     for artist in req.artists:
@@ -969,6 +979,18 @@ async def download_artists(req: ArtistGroupRequest, request: Request):
 @app.get("/api/bandcamp/artists")
 async def artists_progress():
     return artist_groups.status()
+
+
+@app.get("/api/bandcamp/artists/review")
+async def review_artists():
+    """What was found on the artists' pages and waits to be confirmed."""
+    return {'artists': artist_groups.review()}
+
+
+@app.post("/api/bandcamp/artists/confirm", dependencies=[Depends(require_token)])
+async def confirm_artists(req: ConfirmArtistsRequest):
+    confirmed = artist_groups.confirm(req.leave_out, req.with_others, req.again)
+    return {**artist_groups.status(), 'confirmed': confirmed}
 
 
 @app.post("/api/bandcamp/artists/continue", dependencies=[Depends(require_token)])
@@ -997,7 +1019,8 @@ async def start_discography_download(req: DiscographyDownloadRequest, request: R
     if not _rate_check(ip, limit=_RL_LIMIT, window=_RL_WINDOW):
         raise HTTPException(429, "Too many requests — please wait before trying again")
 
-    from backend.discography import release_job, resolve_discography
+    from backend.discography import (
+        artist_of_link, release_job, resolve_discography, split_releases)
 
     base_meta = await extract_metadata(req.url)
     if 'error' in base_meta:
@@ -1005,8 +1028,12 @@ async def start_discography_download(req: DiscographyDownloadRequest, request: R
 
     albums = [{'url': a.url, 'title': a.title} for a in req.albums]
     if not albums:
-        # No explicit selection — take the artist's whole discography.
-        albums = (await resolve_discography(req.url, base_meta)).get('albums', [])
+        # No explicit selection — take the artist's whole discography, without
+        # what a label's page lists by others.
+        found = await resolve_discography(req.url, base_meta)
+        if found.get('unsure'):
+            raise HTTPException(502, "Could not read this artist's page. Try again later.")
+        albums = split_releases(found, artist_of_link(req.url, base_meta))[0]
 
     if not albums:
         raise HTTPException(422, "Nothing was found for this artist")
