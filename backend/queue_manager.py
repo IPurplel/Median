@@ -537,10 +537,15 @@ async def _find_words(metadata: dict, timed: bool, stop: threading.Event) -> tup
 DISK_IS_LOW = 'The disk is almost full. Save or delete finished downloads first.'
 
 
+# The free space at which the disk took no more. Several disks joined into one
+# folder each keep some space back, so they are full while it still counts as free.
+full_at = 0
+
+
 def disk_is_low() -> bool:
     """Too little room to start another album, with others still arriving."""
     disk = shutil.disk_usage(settings.UPLOAD_FOLDER)
-    return disk.free < min(5 * 1024 ** 3, disk.total // 5)
+    return disk.free < full_at + min(5 * 1024 ** 3, disk.total // 5)
 
 
 async def _run_download(download_id: str, download_params: dict):
@@ -871,6 +876,10 @@ async def _run_download(download_id: str, download_params: dict):
         if _stopping:
             return
         error_msg = explain_ydl_error(str(e))
+        if 'No space left on device' in str(e):
+            global full_at
+            full_at = shutil.disk_usage(settings.UPLOAD_FOLDER).free
+            error_msg = DISK_IS_LOW
         cleanup_partials(download_id)
         _remember_in_request(download_id, 'partial_folder', None)
         update_download_status(download_id, 'error', error_message=error_msg)

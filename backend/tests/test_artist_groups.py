@@ -2,6 +2,7 @@
 import asyncio
 import io
 import json
+import shutil
 import zipfile
 from collections import namedtuple
 
@@ -12,6 +13,9 @@ from backend import app as app_module, artist_groups as groups, discography, que
 from backend.db_models import get_db, init_db
 
 OPTIONS = {'download_type': 'cover_audio', 'format': 'mp4', 'bitrate': '320'}
+
+
+_real_enqueue = queue_manager.enqueue_download
 
 
 def _artist(n):
@@ -223,6 +227,44 @@ def test_a_disk_that_fills_up_during_an_artist(site, monkeypatch):
     assert len({j['batch_id'] for j in site.jobs}) == 2
 
 
+def test_a_disk_that_takes_no_more_while_space_counts_as_free(site, monkeypatch):
+    """As with several disks in one folder that each keep some space back."""
+    site.free = 18
+    monkeypatch.setattr(queue_manager, 'full_at', 0)
+
+    async def refused(*args, **kwargs):
+        started.append(1)
+        raise OSError(28, 'No space left on device', '/downloads/A')
+    started = []
+    monkeypatch.setattr(queue_manager, 'download_single', refused)
+    monkeypatch.setattr(queue_manager, 'enqueue_download', _real_enqueue)
+
+    def release(n):
+        return {'url': f'https://band1.bandcamp.com/album/{n}', 'download_type': 'audio',
+                'format': 'mp3', 'source': 'discography',
+                'metadata': {'title': n, 'artist': 'B', 'platform': 'bandcamp'}}
+
+    async def go():
+        for n in ('a', 'b', 'c'):
+            await queue_manager.enqueue_download(release(n))
+            await asyncio.gather(*queue_manager.active_downloads.values())
+    asyncio.run(go())
+    assert len(started) == 2   # the first one and its second try, none of the others
+    assert {r['error_message'] for r in _sql("SELECT error_message FROM downloads")} == {
+        queue_manager.DISK_IS_LOW}
+    assert queue_manager.disk_is_low()
+    site.free = 40
+    assert not queue_manager.disk_is_low()
+    site.free = 18
+    asyncio.run(_continue())
+    assert queue_manager.full_at == 0
+
+
+async def _continue():
+    groups.go_on()
+    await asyncio.wait_for(groups._worker, 20)
+
+
 def test_cancelling_after_a_full_disk_keeps_what_was_downloaded(site):
     _run(_artist(1))
     _sql("UPDATE artist_queue SET state = 'paused'")
@@ -412,6 +454,24 @@ def test_the_next_zip_has_only_what_came_after(saved):
 def test_artists_with_the_same_name_keep_their_own_folder(saved):
     _run(_artist(1), {'url': 'https://other.bandcamp.com/music', 'name': 'band 1'})
     assert {n.split('/')[0] for n in _zip()[1].namelist()} == {'Band 1', 'band 1 (2)'}
+
+
+def test_files_moved_elsewhere_are_not_ready(saved):
+    _run(_artist(1), _artist(2))
+    for r in _sql("SELECT file_path FROM downloads WHERE artist = 'Band 1'"):
+        shutil.rmtree(r['file_path'])
+    assert groups.status()['ready'] == {'artists': 1, 'size': 6}
+    assert {n.split('/')[0] for n in _zip()[1].namelist()} == {'Band 2'}
+
+
+def test_a_release_downloaded_again_is_in_the_zip_once(saved):
+    _run(_artist(1))
+    _run(_artist(1), again=True)
+    _sql("UPDATE downloads SET file_path = (SELECT file_path FROM downloads d "
+         "WHERE d.title = downloads.title ORDER BY id LIMIT 1)")
+    assert groups.status()['ready'] == {'artists': 1, 'size': 6}
+    assert sorted(_zip()[1].namelist()) == ['Band 1/Band 1 one/Song.mp3', 'Band 1/Band 1 two/Song.mp3']
+    assert groups.status()['ready'] == {'artists': 0, 'size': 0}   # the older ones don't come back
 
 
 def test_a_name_in_another_script(saved):

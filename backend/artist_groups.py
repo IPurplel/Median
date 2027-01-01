@@ -15,6 +15,7 @@ can be saved during a run too: the next one then has only what came after.
 """
 import asyncio
 import json
+import os
 import uuid
 from collections import Counter
 from datetime import datetime, timedelta, timezone
@@ -137,6 +138,8 @@ async def _queue_all(row, queue_one, items):
 
 
 def go_on() -> int:
+    from backend import queue_manager
+    queue_manager.full_at = 0   # the person may have made room in another way
     changed = _change("UPDATE artist_queue SET state = CASE WHEN batch_id IS NOT NULL THEN 'downloading' "
                       "WHEN found IS NULL THEN 'checking' ELSE 'waiting' END, "
                       "note = NULL, refusals = 0, updated_at = ? WHERE state = 'paused'", _now())
@@ -208,11 +211,15 @@ def room_made():
 
 def ready(columns: str = 'd.*, q.name AS artist_name') -> list:
     """The downloaded releases nobody saved yet, artist by artist. An artist
-    still downloading isn't among them."""
-    return _query(f"SELECT {columns} FROM artist_queue q "
+    still downloading isn't among them, and neither is a release whose files were
+    moved elsewhere. One downloaded again is in the same folder, so it counts once."""
+    rows = _query(f"SELECT {columns}, d.id, d.file_path, d.collected_at FROM artist_queue q "
                   "JOIN downloads d ON d.batch_id = q.batch_id "
                   "WHERE q.state != 'downloading' AND d.status = 'completed' "
-                  "AND d.collected_at IS NULL ORDER BY q.id, d.created_at")
+                  "ORDER BY q.id, d.created_at")
+    newest = {r['file_path']: r['id'] for r in rows}
+    return [r for r in rows if not r['collected_at'] and (not r['file_path'] or (
+        newest[r['file_path']] == r['id'] and os.path.exists(r['file_path'])))]
 
 
 def failed() -> list:
