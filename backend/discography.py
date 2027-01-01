@@ -170,13 +170,16 @@ def _entries_to_singles(entries: list, platform: str) -> list:
 
 
 # What stands between the names of a release by several artists.
-_BETWEEN = (r'(?:\s*[/&+,;|•·×、・()\[\]]\s*'
+_BETWEEN = (r'(?:\s*[/&+,;|•·×、・()\[\]]\s*|\s+[-–—]\s+'
             r'|\s*\b(?:and|with|x|vs\.?|feat\.?|ft\.?|featuring|meets)\s+)')
 
 
 def _fold(name: str) -> str:
-    """A name as it is compared: "The  MICROGRAM" is "microgram"."""
-    name = ' '.join(unicodedata.normalize('NFKC', name or '').casefold().split())
+    """A name as it is compared: "The  MICROGRAM" is "microgram". Bandcamp puts
+    invisible characters around a slash."""
+    name = ''.join(c for c in unicodedata.normalize('NFKC', name or '')
+                   if unicodedata.category(c) != 'Cf')
+    name = ' '.join(name.casefold().split())
     return name.removeprefix('the ')
 
 
@@ -186,6 +189,8 @@ def _credits(credit: str, artist: str) -> bool:
     credit, artist = _fold(credit), _fold(artist)
     if not artist:
         return False
+    if re.match(r'(?:feat|ft)\b', credit):   # a guest of the owner
+        return True
     letters = [''.join(c for c in name if c.isalnum()) for name in (credit, artist)]
     if credit == artist or (letters[0] and letters[0] == letters[1]):
         return True
@@ -200,6 +205,8 @@ def split_releases(found: dict, *artists: str) -> tuple:
     isn't following them, so the rest is only taken when it is asked for.
     """
     names = [n for n in (found.get('owner'), *artists) if n]
+    # One page for two names of its owner: "Skee Mask / SCNTST".
+    names += [part for n in names if ' / ' in n for part in n.split(' / ')]
     own, others = [], []
     for release in found.get('albums') or []:
         by = release.get('by')

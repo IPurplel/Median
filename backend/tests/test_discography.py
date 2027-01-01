@@ -604,12 +604,20 @@ def test_a_label_s_own_releases_are_not_pushed_out(no_cache, monkeypatch):
     ('Ann / Bob', 'Bob', True), ('Ann x Bob', 'Ann', True), ('Ann (feat. Bob)', 'Bob', True),
     ('Ann, Bob, Cid', 'Bob', True), ('Ann and The Microgram', 'Microgram', True),
     ('缺省 & 西瓜', '西瓜', True), ('Death’s Door', 'Deaths Door', True), ('†††', '†††', True),
+    ('Sadness\u200b/\u200bUnreqvited', 'Sadness', True), ('Ann - Demo 2015', 'Ann', True),
+    ('feat. Bob', 'Ann', True), ('Anne-Marie', 'Anne', False), ('Feather', 'Ann', False),
     ('Stella Maris', 'Stella', False), ('Lone Stella', 'Stella', False),
     ('Various Artists', 'Dream Label', False), ('†††', '***', False), ('Alexander', 'Alex', False),
     ('Ann', '', False),
 ])
 def test_who_is_credited(credit, artist, same):
     assert disco._credits(credit, artist) is same
+
+
+def test_a_page_with_two_names_of_its_owner():
+    found = {'owner': 'Skee Mask / SCNTST', 'albums': [
+        {'url': f'/album/{n}', 'by': by} for n, by in enumerate(['Skee Mask', 'SCNTST', 'Ann'])]}
+    assert _split(found) == [['0', '1'], ['2']]
 
 
 def test_a_page_with_one_release_by_someone_else(no_cache, monkeypatch):
