@@ -45,6 +45,19 @@ def _keeps_original(download_type: str, bitrate: str) -> bool:
     )
 
 
+async def wait_for_bandcamp(progress_callback: Optional[Callable] = None):
+    """Bandcamp just answered 429: leave it alone before asking again."""
+    from backend import discography
+    discography.note_refusal()
+    seconds = discography.busy_seconds()
+    app_logger.warning(f"Bandcamp refused a download, waiting {round(seconds)} s")
+    if progress_callback:
+        await progress_callback(
+            None, f"Bandcamp is refusing requests. Going on in {round(seconds / 60)} minutes...",
+            speed='', eta='')
+    await asyncio.sleep(seconds)
+
+
 def _find_output(stem: str, download_type: str, ext: str, bitrate: str) -> Optional[str]:
     """The file yt-dlp left for a stem. Untouched sources (Original bitrate,
     and the audio half of Cover+Audio) can have any extension."""
@@ -161,7 +174,7 @@ _cancel_flags: Dict[str, threading.Event] = {}
 # rendering, so they have their own.
 _download_pool = ThreadPoolExecutor(
     max_workers=max(1, settings.MAX_CONCURRENT_DOWNLOADS)
-    * max(1, settings.ALBUM_PARALLEL_TRACKS),
+    * max(1, settings.ALBUM_PARALLEL_TRACKS) + max(1, settings.MAX_CONCURRENT_SONGS),
     thread_name_prefix='download',
 )
 
@@ -544,23 +557,24 @@ async def download_single(
         if progress_callback:
             await progress_callback(92, "Merging cover with audio...")
 
-        ok = await create_cover_audio_video(
-            audio_files=[downloaded_file],
-            cover_path=cover_file,
-            output_path=str(video_output),
-            tracks_meta=[{
-                'title': title,
-                'artist': artist,
-                'duration': metadata.get('duration') or 0,
-            }],
-            album_meta=_album_meta(metadata, title, artist),
-            cover_ratio=cs.get('ratio', '1:1'),
-            cover_resolution=cs.get('resolution', 'original'),
-            cover_background=cs.get('background', 'blur'),
-            cover_blur=cs.get('blur', 50),
-            add_chapters=False,
-            bitrate=bitrate,
-        )
+        async with _render_slots():
+            ok = await create_cover_audio_video(
+                audio_files=[downloaded_file],
+                cover_path=cover_file,
+                output_path=str(video_output),
+                tracks_meta=[{
+                    'title': title,
+                    'artist': artist,
+                    'duration': metadata.get('duration') or 0,
+                }],
+                album_meta=_album_meta(metadata, title, artist),
+                cover_ratio=cs.get('ratio', '1:1'),
+                cover_resolution=cs.get('resolution', 'original'),
+                cover_background=cs.get('background', 'blur'),
+                cover_blur=cs.get('blur', 50),
+                add_chapters=False,
+                bitrate=bitrate,
+            )
 
         if ok:
             _embed_mp4_cover(video_output, cover_file, {
@@ -848,6 +862,22 @@ def _parallel_renders() -> int:
     except AttributeError:   # not on Windows or macOS
         cores = os.cpu_count() or 1
     return max(1, min(cores, 8))
+
+
+_render_places = None   # (event loop, its semaphore)
+
+
+def _render_slots() -> asyncio.Semaphore:
+    """Places for making cover videos, shared by every download.
+
+    Each album used to have its own, so three albums put three times as many
+    conversions on the processor as it has cores.
+    """
+    global _render_places
+    loop = asyncio.get_running_loop()
+    if _render_places is None or _render_places[0] is not loop:
+        _render_places = (loop, asyncio.Semaphore(_parallel_renders()))
+    return _render_places[1]
 
 
 def _bring_finished_songs(source: Path, target: Path, tracks: list,
@@ -1238,22 +1268,23 @@ async def download_playlist(
                 if not cover_file:
                     raise RuntimeError(NO_COVER)
 
-                ok = await create_cover_audio_video(
-                    downloaded_files,
-                    cover_file,
-                    str(output_path),
-                    downloaded_tracks,
-                    album_meta=_album_meta(metadata, album, artist, album=album),
-                    cover_ratio=cover_settings.get('ratio', '1:1') if cover_settings else '1:1',
-                    cover_resolution=cover_settings.get('resolution', 'original') if cover_settings else 'original',
-                    cover_background=(cover_settings or {}).get('background', 'blur'),
-                    cover_blur=(cover_settings or {}).get('blur', 50),
-                    add_chapters=True,
-                    progress_callback=merge_progress,
-                    crossfade=crossfade,
-                    crossfade_duration=crossfade_duration,
-                    bitrate=bitrate,
-                )
+                async with _render_slots():
+                    ok = await create_cover_audio_video(
+                        downloaded_files,
+                        cover_file,
+                        str(output_path),
+                        downloaded_tracks,
+                        album_meta=_album_meta(metadata, album, artist, album=album),
+                        cover_ratio=cover_settings.get('ratio', '1:1') if cover_settings else '1:1',
+                        cover_resolution=cover_settings.get('resolution', 'original') if cover_settings else 'original',
+                        cover_background=(cover_settings or {}).get('background', 'blur'),
+                        cover_blur=(cover_settings or {}).get('blur', 50),
+                        add_chapters=True,
+                        progress_callback=merge_progress,
+                        crossfade=crossfade,
+                        crossfade_duration=crossfade_duration,
+                        bitrate=bitrate,
+                    )
             else:
                 ok = False
 
@@ -1433,8 +1464,14 @@ async def download_playlist(
                         app_logger.warning(
                             f"{len(missing)} track(s) refused side by side, retrying one by one")
                         forget_reads()
-                        await asyncio.sleep(5 if any('429' in m for m in track_errors.messages)
-                                            else 1)
+                        refused = any('429' in m for m in track_errors.messages)
+                        if refused and metadata.get('platform') == 'bandcamp':
+                            # It refuses the whole network for minutes, and
+                            # asking again sooner makes that longer.
+                            await wait_for_bandcamp(progress_callback)
+                        else:
+                            await asyncio.sleep(5 if refused else 1)
+                        _check_cancelled(download_id)
                         track_errors = _YdlErrorLog()
                         await loop.run_in_executor(
                             _download_pool, _download, missing, track_errors)
@@ -1490,7 +1527,6 @@ async def download_playlist(
                     background=cs.get('background', 'blur'), blur=cs.get('blur', 50))
             failed = []
             made = 0
-            slots = asyncio.Semaphore(_parallel_renders())
 
             async def make_video(i: int, audio_file: Path):
                 nonlocal made
@@ -1512,7 +1548,7 @@ async def download_playlist(
                     'track': int(number) if number.isdigit() else 0,
                     'track_total': int(metadata.get('album_track_count') or track_count or 0),
                 }
-                async with slots:
+                async with _render_slots():
                     _check_cancelled(download_id)
                     try:
                         ok = await create_cover_audio_video(

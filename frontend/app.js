@@ -74,14 +74,23 @@ function storageSet(key, value) {
 // Only a click changes them: a link that can't offer the chosen type shows the
 // nearest one without overwriting what was picked.
 const PREFS_KEY = 'median_choices';
+// Raised when the starting choices below change, so a browser that remembers
+// the earlier ones takes the new ones, once.
+const PREFS_VERSION = '2';
 const prefs = {
   type: 'audio', audio: 'mp3', video: 'mp4', bitrate: '320',
-  ratio: '1:1', resolution: 'original', quality: '1080',
-  background: 'blur', blur: 50, notify: false, skip: false,
+  ratio: '16:9', resolution: 'high', quality: '1080',
+  background: 'blur', blur: 20, notify: false, skip: false,
 };
 (function loadPrefs() {
   let saved = {};
   try { saved = JSON.parse(storageGet(PREFS_KEY, '{}')) || {}; } catch (_) { /* start fresh */ }
+  if (storageGet('median_choices_version') !== PREFS_VERSION) {
+    for (const key of ['video', 'ratio', 'resolution', 'background', 'blur']) delete saved[key];
+    storageSet(PREFS_KEY, JSON.stringify(saved));
+    storageSet('median_include_description', '1');
+    storageSet('median_choices_version', PREFS_VERSION);
+  }
   const valid = {
     type: ['audio', 'video', 'cover_audio'], audio: AUDIO_FORMATS, video: VIDEO_FORMATS,
     bitrate: ['original', '320', '256', '192', '128'],
@@ -748,7 +757,7 @@ $('#skip-toggle').addEventListener('change', (e) => remember({ skip: e.target.ch
 // Applies to every download type; the last choice is remembered.
 const _descToggle = $('#description-toggle');
 if (_descToggle) {
-  _descToggle.checked = storageGet('median_include_description') === '1';
+  _descToggle.checked = storageGet('median_include_description', '1') === '1';
   _descToggle.addEventListener('change', (e) => {
     storageSet('median_include_description', e.target.checked ? '1' : '0');
   });

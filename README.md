@@ -140,6 +140,9 @@ All options live in `.env`, and none are required. After a change, run `docker c
 | `DATABASE_PATH` | `/app/database/median.db` | SQLite database path |
 | `CLEANUP_INTERVAL` | `90` | Minutes until completed downloads are auto-deleted. Doubles as the sweep interval, so real retention is 90–180 min |
 | `MAX_CONCURRENT_DOWNLOADS` | `3` | Maximum parallel downloads |
+| `MAX_CONCURRENT_SONGS` | `6` | The same for single SoundCloud and Bandcamp songs, which have places of their own |
+| `COVER_KEYFRAME_SECONDS` | `30` | How often a cover video holds a full picture. More often makes a bigger file, less often a coarser jump in some players |
+| `COVER_KEEP_MP3` | `true` | Put the site's MP3 into an MP4 cover video as it is: smaller and much faster. Set `false` if a player shows the picture but stays silent |
 | `MAX_DISCOGRAPHY_ALBUMS` | `100` | Maximum albums a single discography download may queue |
 | `MAX_SPOTIFY_PLAYLIST_TRACKS` | `200` | Maximum tracks taken from one Spotify album or playlist |
 | `SPOTIFY_MATCH_CONCURRENCY` | `4` | Parallel YouTube searches when resolving a Spotify tracklist |

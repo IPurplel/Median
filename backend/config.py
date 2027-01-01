@@ -83,6 +83,9 @@ class Settings(BaseSettings):
 
     MEDIAN_API_TOKEN: str = ""
     MAX_CONCURRENT_DOWNLOADS: int = 3
+    # Single SoundCloud and Bandcamp songs have places of their own: each is
+    # one small file, where an album is up to ALBUM_PARALLEL_TRACKS at once.
+    MAX_CONCURRENT_SONGS: int = 6
     HISTORY_RETENTION_DAYS: int = 90
 
     VIDEO_CODEC_H264: str = "libx264"
@@ -101,6 +104,14 @@ class Settings(BaseSettings):
     # which overruns the merge timeout. 1fps is plenty for a still cover (album
     # art shows via the covr atom / sidecar cover.jpg, not the video stream).
     COVER_VIDEO_FPS: float = 1.0
+    # A full picture comes this often in a cover video, and nearly nothing in
+    # between. Players jump to the nearest one, so fewer make a smaller file
+    # and a coarser jump.
+    COVER_KEYFRAME_SECONDS: int = 30
+    # Put a site's MP3 into an MP4 cover video as it is. Converting it takes
+    # most of the time and makes the sound up to 2.5 times bigger, no better.
+    # Turn off for a player that stays silent with MP3 inside MP4.
+    COVER_KEEP_MP3: bool = True
 
     # Crossfade ("Merge into single file" blend between adjacent tracks).
     # Crossfade forces a re-encode (incompatible with the -c copy fast path),
@@ -178,6 +189,10 @@ def validate_settings():
         errors.append("CLEANUP_INTERVAL must be positive")
     if settings.MAX_CONCURRENT_DOWNLOADS <= 0:
         errors.append("MAX_CONCURRENT_DOWNLOADS must be positive")
+    if settings.MAX_CONCURRENT_SONGS <= 0:
+        errors.append("MAX_CONCURRENT_SONGS must be positive")
+    if settings.COVER_KEYFRAME_SECONDS <= 0:
+        errors.append("COVER_KEYFRAME_SECONDS must be positive")
     if settings.MAX_UPLOAD_SIZE_MB <= 0:
         errors.append("MAX_UPLOAD_SIZE_MB must be positive")
     if settings.MAX_URL_LENGTH < 64:

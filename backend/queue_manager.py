@@ -15,7 +15,9 @@ from backend.downloader import (
     cleanup_partials, discard_temp_entries,
     take_temp_entries, remove_temp_entries, late_cleanup_entries,
     request_cancel, _clear_cancel, _cancel_event, _register_temp,
+    wait_for_bandcamp,
 )
+from backend.discography import busy_left
 from backend.metadata_handler import extract_metadata
 from backend.logger import app_logger
 from backend.utils.file_organizer import format_file_size
@@ -57,10 +59,15 @@ def _is_permanent_error(err: Exception) -> bool:
     return any(marker in msg for marker in PERMANENT_ERROR_MARKERS)
 
 
+def _bandcamp_refused(metadata: dict, err: Exception) -> bool:
+    return metadata.get('platform') == 'bandcamp' and 'HTTP Error 429' in str(err)
+
+
 active_downloads: Dict[str, asyncio.Task] = {}
 download_states: Dict[str, dict] = {}
 _cleanup_tasks: set = set()
 _dl_semaphore: asyncio.Semaphore | None = None
+_song_semaphore: asyncio.Semaphore | None = None
 
 
 def _get_semaphore() -> asyncio.Semaphore:
@@ -68,6 +75,32 @@ def _get_semaphore() -> asyncio.Semaphore:
     if _dl_semaphore is None:
         _dl_semaphore = asyncio.Semaphore(settings.MAX_CONCURRENT_DOWNLOADS)
     return _dl_semaphore
+
+
+def _slots_for(download_params: dict) -> asyncio.Semaphore:
+    """Single SoundCloud and Bandcamp songs don't queue behind albums. YouTube
+    keeps to the lower limit, because it answers haste with its bot check."""
+    global _song_semaphore
+    metadata = download_params.get('metadata') or {}
+    if metadata.get('is_playlist') or metadata.get('platform') not in ('soundcloud', 'bandcamp'):
+        return _get_semaphore()
+    if _song_semaphore is None:
+        _song_semaphore = asyncio.Semaphore(settings.MAX_CONCURRENT_SONGS)
+    return _song_semaphore
+
+
+async def _take_slot(download_params: dict) -> asyncio.Semaphore:
+    """Wait for a free place, and for Bandcamp when it refuses requests."""
+    slots = _slots_for(download_params)
+    bandcamp = (download_params.get('metadata') or {}).get('platform') == 'bandcamp'
+    while True:
+        await slots.acquire()
+        left = busy_left() if bandcamp else 0
+        if not left:
+            return slots
+        # Others can use the place in the meantime.
+        slots.release()
+        await asyncio.sleep(left + 1)
 
 
 def create_download_record(
@@ -557,7 +590,11 @@ async def _run_download(download_id: str, download_params: dict):
         state = download_states[download_id]
         if warning and warning not in state.setdefault('warnings', []):
             state['warnings'].append(warning)
-        if pct is None or state['status'] != 'downloading':
+        if state['status'] != 'downloading':
+            return
+        if pct is None:   # news that leaves the bar where it is
+            if message:
+                state.update(message=message, speed=speed or '', eta=eta or '')
             return
         state['progress'] = pct
         state['message'] = message
@@ -586,7 +623,14 @@ async def _run_download(download_id: str, download_params: dict):
 
         if metadata.get('needs_resolve'):
             download_states[download_id]['message'] = 'Reading album details...'
-            metadata = await _resolve_pending_metadata(download_id, url, metadata)
+            try:
+                found = await _resolve_pending_metadata(download_id, url, metadata)
+            except Exception as e:
+                if not _bandcamp_refused(metadata, e):
+                    raise
+                await wait_for_bandcamp(progress_callback)
+                found = await _resolve_pending_metadata(download_id, url, metadata)
+            metadata = found
             download_params['metadata'] = metadata
             # Merging was asked for all of the artist's releases; one song has
             # nothing to merge.
@@ -735,7 +779,10 @@ async def _run_download(download_id: str, download_params: dict):
                 '_last_db_pct': -1,
             })
             forget_reads()
-            await asyncio.sleep(2)
+            if _bandcamp_refused(metadata, first_err):
+                await wait_for_bandcamp(progress_callback)
+            else:
+                await asyncio.sleep(2)
             result = await _attempt()
             media_info = await _verify(result)
 
@@ -852,9 +899,8 @@ async def process_download(download_id: str, download_params: dict):
     # download cancelled while still queued has to be settled here — otherwise
     # it stays 'queued' and in active_downloads for good, which also holds its
     # discography batch open forever (BE-019).
-    semaphore = _get_semaphore()
     try:
-        await semaphore.acquire()
+        semaphore = await _take_slot(download_params)
     except asyncio.CancelledError:
         if _stopping:
             raise

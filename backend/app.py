@@ -266,13 +266,13 @@ class ValidateRequest(BaseModel):
 
 
 class CoverSettings(BaseModel):
-    ratio: Literal["1:1", "16:9", "9:16", "4:3", "original"] = "1:1"
-    resolution: Literal["low", "medium", "high", "original"] = "original"
+    ratio: Literal["1:1", "16:9", "9:16", "4:3", "original"] = "16:9"
+    resolution: Literal["low", "medium", "high", "original"] = "high"
     output_format: Literal["mp4", "mkv", "webm"] = "mp4"
     # What fills the frame around the cover: a blurred copy of it, or a colour
-    # taken from it. 50 is the usual softness.
+    # taken from it. The same as the page starts with (frontend/app.js).
     background: Literal["blur", "color"] = "blur"
-    blur: int = Field(50, ge=5, le=100)
+    blur: int = Field(20, ge=5, le=100)
 
 
 _FORMATS_BY_TYPE = {
@@ -497,10 +497,10 @@ class KeepFileRequest(BaseModel):
 class CoverPreviewRequest(BaseModel):
     thumbnail_url: Optional[str] = None
     cover_id: Optional[str] = None
-    ratio: str = "1:1"
-    resolution: str = "original"
+    ratio: str = "16:9"
+    resolution: str = "high"
     background: Literal["blur", "color"] = "blur"
-    blur: int = Field(50, ge=5, le=100)
+    blur: int = Field(20, ge=5, le=100)
 
     @field_validator("thumbnail_url")
     @classmethod

@@ -747,8 +747,8 @@ def attach_cover_to_mkv(mkv_path: str, cover_path: str) -> bool:
     return True
 
 
-# Audio each container can carry untouched. MP3 in MP4 is legal but Apple
-# players are unreliable with it, so only AAC is copied there.
+# Audio each container can carry untouched. MP4 takes MP3 as well, which a few
+# Apple players don't play: settings.COVER_KEEP_MP3 decides.
 _COVER_COPY_AUDIO = {
     'mp4': {'aac'},
     'webm': {'opus', 'vorbis'},
@@ -766,15 +766,16 @@ def _cover_audio_codec(audio_path: str, container: str, bitrate: str = '',
     info = get_media_info(audio_path)
     digits = ''.join(c for c in str(bitrate or '') if c.isdigit())
     limit = int(digits) if digits else 0
-    if may_copy and info.get('acodec') in _COVER_COPY_AUDIO.get(container, set()):
+    fits = _COVER_COPY_AUDIO.get(container, set())
+    if container == 'mp4' and settings.COVER_KEEP_MP3:
+        fits = fits | {'mp3'}
+    if may_copy and info.get('acodec') in fits:
         rate = info.get('abr') or 0
         if not limit or rate <= limit * 1.1:
             return ['-c:a', 'copy']
     return _audio_encoder_args(container, str(limit) if limit else '')
 
 
-# Players can only jump to a keyframe, so one comes every this many seconds.
-_CLIP_SECONDS = 10
 _clip_lock = threading.Lock()
 
 
@@ -786,6 +787,7 @@ def _still_clip(image: str, container: str) -> Optional[str]:
     dozens of times the work, again for every song of an album.
     """
     fps = settings.COVER_VIDEO_FPS
+    frames = max(1, round(fps * settings.COVER_KEYFRAME_SECONDS))
     kind = 'webm' if container == 'webm' else 'mp4'
     if kind == 'webm':
         codec = ['-c:v', _vp9_encoder(), '-b:v', '0', '-crf', str(settings.VIDEO_CRF),
@@ -797,7 +799,10 @@ def _still_clip(image: str, container: str) -> Optional[str]:
         codec = ['-c:v', settings.VIDEO_CODEC_H264, '-preset', settings.VIDEO_PRESET,
                  '-tune', settings.VIDEO_TUNE_STILL, '-crf', str(settings.VIDEO_CRF),
                  '-bf', '0']
-    frames = max(1, round(fps * _CLIP_SECONDS))
+        if settings.VIDEO_CODEC_H264 == 'libx264' and frames > 1:
+            # Only the first picture is worth any bits. x264 kept refining the
+            # copies after it, which was most of the file.
+            codec += ['-x264-params', f'zones=1,{frames - 1},q=51']
     args = [
         '-loop', '1', '-framerate', str(fps), '-i', image, '-frames:v', str(frames),
         *codec,

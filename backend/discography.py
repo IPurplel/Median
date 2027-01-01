@@ -273,6 +273,17 @@ _BUSY_SECONDS = 5 * 60
 _busy_until = 0.0   # time.monotonic(); asking again sooner makes it last longer
 
 
+def note_refusal():
+    """Bandcamp answered 429 somewhere, so nothing here asks it for a while."""
+    global _busy_until
+    _busy_until = time.monotonic() + _BUSY_SECONDS
+
+
+def busy_left() -> float:
+    """Seconds until Bandcamp may be asked again, 0 when it may be now."""
+    return max(0.0, _busy_until - time.monotonic())
+
+
 def busy_seconds() -> float:
     """How long to leave Bandcamp alone after it refused."""
     return max(_BUSY_SECONDS, _busy_until - time.monotonic()) + 5
@@ -310,9 +321,7 @@ async def _fetch_page(page_url: str) -> str:
     """GET a page's HTML, or '' on any failure but a refusal."""
     import urllib.error
     import urllib.request
-    global _busy_until
-
-    if time.monotonic() < _busy_until:
+    if busy_left():
         raise SiteBusy()
 
     def _fetch():
@@ -335,7 +344,7 @@ async def _fetch_page(page_url: str) -> str:
     try:
         return await loop.run_in_executor(None, _fetch)
     except SiteBusy:
-        _busy_until = time.monotonic() + _BUSY_SECONDS
+        note_refusal()
         raise
 
 
